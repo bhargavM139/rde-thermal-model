@@ -41,7 +41,13 @@ else
 end
 if ~contains(oxl, 'o2'), error('CEA stand-in: oxidizer must be O2 or O2(L) (got %s).', ox); end
 if ~isKey(TAB, name)
-    S = load(fullfile(fileparts(mfilename('fullpath')), ['CEA_' name '.mat']));
+    folder = fileparts(mfilename('fullpath'));
+    S = load(fullfile(folder, ['CEA_' name '.mat']));
+    parts = dir(fullfile(folder, ['CEA_' name '_*.mat']));   % large tables are split into parts (_sub, _sup1, ...)
+    for p = 1:numel(parts)
+        P = load(fullfile(folder, parts(p).name));
+        for f = fieldnames(P)', S.(f{1}) = P.(f{1}); end
+    end
     TAB(name) = prepTable(S);
 end
 T = TAB(name);
