@@ -1,0 +1,162 @@
+function wave = rdeWaveHeatFlux(inputs, engine, positions, wall_temp)
+% RDEWAVEHEATFLUX  Gas-side heat flux in the detonation annulus as a function
+% of axial position z AND of time within the wave cycle (replaces the thesis'
+% single chamber heat-flux coefficient Chf).
+%
+%   W = rdeWaveHeatFlux(in, g, z [m from injector], T_w [K, scalar or per station])
+%
+% Wave-cycle model at a fixed point on the wall (tau = time since the last wave):
+%  * Detonation zone (z <= fill height h): the wave passes at tau = 0 and the
+%    gas jumps to the CJ state (peak p_pk = p_CJ*(D/D_CJ)^2, optionally the von
+%    Neumann spike). The products then expand along their equilibrium
+%    isentrope (Cantera table) with p(tau) = fill_pressure + (p_pk - fill_pressure)*exp(-tau/pressure_decay_time).
+%    Once tau > injector_recovery_time the fresh mixture refills from the injector; the fill
+%    front rises linearly and reaches h at the next wave. Points below the fill
+%    front see cold fresh mixture (this shields the wall near the injector).
+%    The front is not sharp: a mixing layer of thickness dmix = fill_mixing_layer_fraction*h
+%    blends fresh and burned gas, fresh fraction at the wall
+%        phi = 0.5*erfc((z - h_f)/dmix) * min(1, h_f/dmix)
+%    and the gas properties at the wall are blended with phi.
+%  * Above the fill height the pressure pulse (oblique shock + expanding
+%    products) decays as exp(-(z-h)/(c*h)).
+%  * Gas speed relative to the wall = sqrt(u_theta^2 + u_z^2): azimuthal
+%    particle speed behind the wave (decays with the pressure pulse) plus the
+%    mean axial through-flow mdot/(rho*annulus_area), capped at the sound speed.
+%  * Heat-transfer coefficient: the boundary layer restarts at every wave passage
+%    (Mirels 1956, boundary layer behind a moving shock). Just behind the wave it
+%    is laminar, the impulsively-started-wall limit of Mirels' solution:
+%        h_lam = sqrt(k* rho* cp/(pi*max(tau, tau_rz))),  tau_rz = cell size / wave speed
+%    (before the reaction zone has passed, the gas is not yet in its burned state)
+%    and once Re_x = rho* V x/mu* passes boundary_layer_transition_Re (x = x0 + D*tau, the
+%    distance behind the wave) it becomes turbulent:
+%        St = 0.0296 Re_x^-0.2 Pr^-2/3,   h_turb = St*rho*V*cp
+%    blended over Re_tr .. 2 Re_tr. Eckert reference-temperature properties
+%    T* = 0.5(T_w+T) + 0.22(T_aw-T), recovery factor Pr^(1/3), and an optional
+%    calibration multiplier.
+%  * Driving potential (boundary_layer_chemistry = 'equilibrium', default): enthalpy, not
+%    temperature,   q = (h/cp)*(H_aw - H_w),  H_aw = H(T,p) + r V^2/2,
+%    H_w = H(T_w,p) from rdeGasEnthalpy. The hot gas is partly dissociated; the
+%    fragments recombine in the cool boundary layer and release their heat at the
+%    wall, which cp*(T_aw - T_w) misses. 'frozen' uses q = h*(T_aw - T_w).
+%
+% Output W (per station i, per phase point j):
+%   tau(1xN), p, T, V, rho, h, Taw, q  (nz x N)   fresh (logical nz x N)
+%   hbar, effective_adiabatic_wall_temp, qbar, qpeak (nz x 1): cycle averages, qbar = hbar*(effective_adiabatic_wall_temp - T_w)
+%   Qn (nz x nh): amplitudes of the first nh harmonics of q [W/m^2]
+
+station_count = numel(positions);
+if isscalar(wall_temp), wall_temp = wall_temp*ones(station_count, 1); end
+wall_temp = wall_temp(:);
+wave_period = engine.wave_period;
+cycle_points = inputs.number_of_cycle_points;
+time_since_wave = wave_period*[0, logspace(-5, 0, cycle_points - 1)];
+detonation = engine.detonation;
+isentrope = detonation.isentrope;
+log_pressure_ratios = log(isentrope.pressure_ratio);
+isentrope_at = @(field_name, isentrope_pressure_ratio) interp1(log_pressure_ratios, isentrope.(field_name), log(min(max(isentrope_pressure_ratio, isentrope.pressure_ratio(end)), 1)), 'linear');
+
+fill_pressure = engine.fill_pressure; fill_height = engine.fill_height;
+wave_speed_fraction = inputs.wave_speed_fraction;
+universal_gas_constant = 8314.46;
+
+% fill front height vs tau (0 before injector recovery, reaches h at tau = Tc)
+fill_front_height = fill_height*max(0, (time_since_wave - engine.injector_recovery_time)/(wave_period - engine.injector_recovery_time));
+
+wave.time_since_wave = time_since_wave;
+[wave.pressure, wave.temperature, wave.gas_speed, wave.density, wave.heat_transfer_coeff, wave.adiabatic_wall_temp, wave.heat_flux] = deal(zeros(station_count, cycle_points));
+wave.fresh_gas_at_wall = false(station_count, cycle_points); wave.is_laminar = false(station_count, cycle_points);
+equilibrium_chemistry = strcmpi(inputs.boundary_layer_chemistry, 'equilibrium');
+% the gas only reaches the burned state after the detonation's reaction zone (about one
+% cell size) has passed; the laminar 1/sqrt(tau) law is not applied before that
+reaction_zone_time = engine.cell_size/engine.wave_speed;
+for station = 1:station_count
+    height = positions(station);
+    % local peak of the pressure pulse
+    if height <= fill_height
+        local_peak_pressure = engine.peak_pressure;
+    else
+        local_peak_pressure = fill_pressure + (engine.peak_pressure - fill_pressure)*exp(-(height - fill_height)/(inputs.pulse_decay_length_over_fill_height*fill_height));
+    end
+    pressure = fill_pressure + (local_peak_pressure - fill_pressure)*exp(-time_since_wave/engine.pressure_decay_time);
+    isentrope_pressure_ratio = pressure/detonation.pressure;                                   % position on the product isentrope
+    gas_temp  = isentrope_at('temperature', isentrope_pressure_ratio);  density = isentrope_at('density', isentrope_pressure_ratio);  sound_speed = isentrope_at('sound_speed', isentrope_pressure_ratio);
+    heat_capacity = isentrope_at('frozen_heat_capacity', isentrope_pressure_ratio); viscosity = isentrope_at('viscosity', isentrope_pressure_ratio); prandtl = isentrope_at('prandtl_number', isentrope_pressure_ratio); molecular_weight = isentrope_at('molecular_weight', isentrope_pressure_ratio);
+    swirl_speed = detonation.gas_speed_behind_wave*wave_speed_fraction*(pressure - fill_pressure)/(engine.peak_pressure - fill_pressure);
+    axial_speed  = min(engine.mass_flow./(density*engine.annulus_area), sound_speed);
+    gas_speed   = sqrt(swirl_speed.^2 + axial_speed.^2);
+    recovery_factor   = prandtl.^(1/3);
+    adiabatic_wall_temp = gas_temp + recovery_factor.*gas_speed.^2./(2*heat_capacity);
+    % enthalpy driving potential of the burned gas: recovery enthalpy minus the enthalpy
+    % the gas has at the wall temperature (chemical recombination heat included)
+    if equilibrium_chemistry
+        burned_enthalpy_difference = rdeGasEnthalpy(engine.propellant, engine.ox_fuel_ratio, pressure, gas_temp) + recovery_factor.*gas_speed.^2/2 - rdeGasEnthalpy(engine.propellant, engine.ox_fuel_ratio, pressure, wall_temp(station));
+    end
+
+    % fresh mixture below the fill front, with a mixing layer of thickness
+    % dmix between it and the burned gas (fraction phi of fresh gas at the wall)
+    if inputs.fill_mixing_layer_fraction > 0
+        mixing_thickness = inputs.fill_mixing_layer_fraction*fill_height;
+        fresh_fraction = 0.5*erfc((height - fill_front_height)/mixing_thickness).*min(1, fill_front_height/mixing_thickness);
+    else
+        fresh_fraction = double(height < fill_front_height);
+    end
+    if any(fresh_fraction > 0)
+        blend = @(fresh_value, burned_value) fresh_fraction.*fresh_value + (1 - fresh_fraction).*burned_value;
+        gas_temp = blend(engine.fill_temp, gas_temp); pressure = blend(fill_pressure, pressure); density = blend(engine.fill_density, density);
+        gas_speed = blend(engine.fill_speed, gas_speed); heat_capacity = blend(engine.fresh_heat_capacity, heat_capacity); viscosity = blend(engine.fresh_viscosity, viscosity); prandtl = blend(0.72, prandtl);
+        adiabatic_wall_temp = blend(engine.fill_temp, adiabatic_wall_temp); molecular_weight = blend(universal_gas_constant*engine.fill_density*engine.fill_temp/fill_pressure, molecular_weight);
+    end
+    mostly_fresh = fresh_fraction > 0.5;
+
+    % boundary layer behind the moving wave (Mirels): it starts at the wave, laminar at
+    % first (impulsively started wall: h = sqrt(k rho cp/(pi tau))), then turbulent
+    % (flat-plate law with the running length x = D*tau behind the wave) once
+    % Re_x passes boundary_layer_transition_Re; reference-temperature properties throughout
+    reference_temp  = 0.5*(wall_temp(station) + gas_temp) + 0.22*(adiabatic_wall_temp - gas_temp);
+    reference_density  = density.*gas_temp./reference_temp;
+    reference_viscosity = viscosity.*(reference_temp./gas_temp).^0.7;
+    reference_conductivity  = reference_viscosity.*heat_capacity./prandtl;
+    run_length   = inputs.boundary_layer_start_length_mm/1e3 + engine.wave_speed*time_since_wave;
+    reynolds  = max(reference_density.*gas_speed.*run_length./reference_viscosity, 1);
+    turbulent_heat_transfer_coeff = 0.0296*reynolds.^(-0.2).*prandtl.^(-2/3).*reference_density.*gas_speed.*heat_capacity;
+    laminar_heat_transfer_coeff  = sqrt(reference_conductivity.*reference_density.*heat_capacity./(pi*max(time_since_wave, reaction_zone_time)));    % no faster than just behind the reaction zone
+    turbulent_weight  = min(max(log(reynolds/inputs.boundary_layer_transition_Re)/log(2), 0), 1);   % transition over Re_tr .. 2 Re_tr
+    gas_heat_transfer_coeff  = inputs.gas_heat_transfer_coeff_multiplier*((1 - turbulent_weight).*laminar_heat_transfer_coeff + turbulent_weight.*turbulent_heat_transfer_coeff);
+    if equilibrium_chemistry
+        % q = (h/cp)*(H_aw - H_w): burned gas with recombination, fresh gas sensible only
+        enthalpy_difference = (1 - fresh_fraction).*burned_enthalpy_difference + fresh_fraction.*engine.fresh_heat_capacity.*(engine.fill_temp - wall_temp(station));
+        heat_flux = gas_heat_transfer_coeff./heat_capacity.*enthalpy_difference;
+    else
+        heat_flux = gas_heat_transfer_coeff.*(adiabatic_wall_temp - wall_temp(station));
+    end
+
+    wave.pressure(station,:) = pressure; wave.temperature(station,:) = gas_temp; wave.gas_speed(station,:) = gas_speed; wave.density(station,:) = density;
+    wave.heat_transfer_coeff(station,:) = gas_heat_transfer_coeff; wave.adiabatic_wall_temp(station,:) = adiabatic_wall_temp; wave.heat_flux(station,:) = heat_flux; wave.fresh_gas_at_wall(station,:) = mostly_fresh; wave.is_laminar(station,:) = turbulent_weight < 0.5;
+end
+
+% cycle averages and harmonics. The wall solvers take hbar(T_w) and Taw_eff(T_w);
+% effective_adiabatic_wall_temp is the h-weighted recovery temperature and hbar is set so that
+% hbar*(effective_adiabatic_wall_temp - T_w) equals the true cycle-averaged heat flux.
+wave.effective_adiabatic_wall_temp = trapz(time_since_wave, wave.heat_transfer_coeff.*wave.adiabatic_wall_temp, 2)./trapz(time_since_wave, wave.heat_transfer_coeff, 2);
+wave.avg_heat_flux    = trapz(time_since_wave, wave.heat_flux, 2)/wave_period;
+wave.avg_heat_transfer_coeff    = wave.avg_heat_flux./max(wave.effective_adiabatic_wall_temp - wall_temp, 1);
+wave.frozen_heat_flux = trapz(time_since_wave, wave.heat_transfer_coeff.*(wave.adiabatic_wall_temp - wall_temp), 2)/wave_period;           % what cp*(Taw - Tw) would give
+% gas radiation (H2O/CO2), gray gas with emissivity gas_emissivity across the gap:
+%   q_rad = eps*sigma*(<T^4> - T_w^4), folded into hbar so the wall solvers see it
+wave.radiation_heat_flux = zeros(station_count, 1); wave.convective_avg_heat_transfer_coeff = wave.avg_heat_transfer_coeff;
+if inputs.gas_emissivity > 0
+    mean_T4 = trapz(time_since_wave, wave.temperature.^4, 2)/wave_period;
+    wave.radiation_heat_flux = inputs.gas_emissivity*5.670374e-8*(mean_T4 - wall_temp.^4);
+    wave.avg_heat_transfer_coeff = wave.avg_heat_transfer_coeff + wave.radiation_heat_flux./max(wave.effective_adiabatic_wall_temp - wall_temp, 1);
+    wave.avg_heat_flux = wave.avg_heat_transfer_coeff.*(wave.effective_adiabatic_wall_temp - wall_temp);
+end
+wave.peak_heat_flux   = max(wave.heat_flux, [], 2);
+wave.avg_pressure    = trapz(time_since_wave, wave.pressure, 2)/wave_period;
+harmonic_count = 20; angular_frequency = 2*pi/wave_period;
+wave.heat_flux_harmonics = zeros(station_count, harmonic_count);
+for harmonic = 1:harmonic_count
+    wave.heat_flux_harmonics(:, harmonic) = abs(2/wave_period*trapz(time_since_wave, wave.heat_flux.*exp(-1i*harmonic*angular_frequency*time_since_wave), 2));
+end
+wave.angular_frequency = angular_frequency;
+wave.axial_position = positions(:);
+end
