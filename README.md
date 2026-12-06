@@ -66,6 +66,8 @@ Or call it with overrides:
 addpath(pwd, fullfile(pwd, '..', 'support'));
 results = runRDE(rdeInputs('outer_diameter_mm', 90, 'number_of_waves', 2));
 results = runRDE(rdeInputs('preset', 'example-regen'));   % fuel-cooled outer wall
+results = runRDE(rdeInputs('preset', 'example-water-film'));   % water-cooled walls + spike, water film on the spike
+results = runRDE(rdeInputs('preset', 'example-regen-film'));   % methane-cooled walls + spike, methane film on the spike
 results = runRDE(rdeInputs('preset', 'RL10-class'));      % large regeneratively cooled engine
 ```
 
