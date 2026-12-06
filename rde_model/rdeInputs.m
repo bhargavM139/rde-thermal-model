@@ -17,6 +17,10 @@ function inputs = rdeInputs(varargin)
 %                    with your own engine's values.
 %   'example-regen'  the same engine with its methane cooling the outer wall
 %                    before injection (GRCop-84 liner).
+%   'example-water-film'  water-cooled hairpin outer wall + water-cooled center body
+%                    and truncated spike, with water film cooling on the spike.
+%   'example-regen-film'  methane-cooled hairpin outer wall + center body and
+%                    truncated spike, with a methane film on the spike.
 %   'RL10-class'     RL10 propellant flow (37.391 lbm/s) with GCH4/GOX, a
 %                    regeneratively cooled copper chamber and a conical nozzle.
 %
@@ -285,8 +289,60 @@ switch upper(strrep(preset, ' ', ''))
         inputs.inner.number_of_channels = 400;
         inputs.inner.channel_height_mm = 2.0;
         inputs.inner.rib_width_mm = 0.6;
+    case 'EXAMPLE-WATER-FILM'
+        % Water in hairpin (U) channels in the outer wall, a hollow water-cooled
+        % center body and truncated spike fed by a central tube, and water
+        % transpiration/film cooling through the spike liner. All sizes are PLACEHOLDERS.
+        inputs.cooling = 'water';
+        inputs.spike_truncation_fraction = 0.30;            % flat-topped (truncated) spike
+        inputs.nozzle_efficiency = 0.95;            % PLACEHOLDER: truncated spikes lose a few percent
+        inputs.jacket.walls = 'outer+center';
+        inputs.jacket.outer_path = 'hairpin';
+        inputs.jacket.type = 'channels';
+        inputs.jacket.number_of_channels = 60;
+        inputs.jacket.channel_height_mm = 2.0;
+        inputs.jacket.rib_width_mm = 1.5;
+        inputs.jacket.wall_thickness_mm = 2.0;
+        inputs.jacket.outer_mass_flow_kgs = 1.8;
+        inputs.jacket.inner_mass_flow_kgs = 0.6;      % center body + spike, before the film bleed
+        inputs.jacket.center_flow_area_mm2 = 40;    % shaped insert (a constant narrow gap can choke near the spike tip)
+        inputs.film.enable = true;
+        inputs.film.mass_flow_kgs = 0.005;           % film adds margin on top of the internal water cooling
+    case 'EXAMPLE-REGEN-FILM'
+        % The engine's methane cools hairpin channels in the outer wall and a hollow
+        % center body + truncated spike (central feed tube), and some methane bleeds
+        % through the spike liner as a film; the film methane leaves unburned. On this
+        % example engine the fuel flow alone (~0.11 kg/s) overheats in the center-body
+        % circuit, so extra methane is run through the channels and dumped overboard;
+        % the liners still run slightly over the GRCop-84 limit (a starting point to size
+        % the channels from, not a finished design). All sizes are PLACEHOLDERS.
+        inputs.cooling = 'regen';
+        inputs.spike_truncation_fraction = 0.30;
+        inputs.nozzle_efficiency = 0.95;
+        inputs.regen_walls = 'outer+center';
+        inputs.regen_outer_path = 'hairpin';
+        inputs.coolant = 'fuel';
+        inputs.coolant_mass_flow_kgs = 0.25;            % [kg/s] more than the fuel flow: the excess is dumped
+        inputs.coolant_inlet_temp_K = 290;
+        inputs.coolant_inlet_pressure_MPa = 6;
+        inputs.coolant_inlet = 'injector';
+        inputs.fuel_injection_temp_K = 'coolant';
+        inputs.wall_material_chamber = 'GRCop-84';
+        inputs.wall_material_inner = 'GRCop-84';
+        inputs.wall_material_nozzle = 'GRCop-84';
+        inputs.regen_wall_temp_limit_K = 'material';
+        inputs.wall_thickness_mm = 0.7;
+        inputs.outer.number_of_channels = 400;
+        inputs.outer.channel_height_mm = 2.0;
+        inputs.outer.rib_width_mm = 0.6;
+        inputs.inner.number_of_channels = 300;
+        inputs.inner.channel_height_mm = 1.0;
+        inputs.inner.rib_width_mm = 0.6;
+        inputs.inner_flow_fraction = 'auto';
+        inputs.film.enable = true;
+        inputs.film.mass_flow_kgs = 0.01;
     otherwise
-        error('rdeInputs: unknown preset "%s" (example, example-regen or RL10-class).', preset);
+        error('rdeInputs: unknown preset "%s" (example, example-regen, example-water-film, example-regen-film or RL10-class).', preset);
 end
 
 %% ================================================================ overrides
