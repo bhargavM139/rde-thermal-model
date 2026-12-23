@@ -49,7 +49,7 @@ injector.fuel_injector_stiffness_steady = injector.fuel_manifold_pressure_steady
 % ---- RDE cycle at the injector face
 time_since_wave = engine.wave_period*linspace(0, 1, 2000);
 chamber_pressure = engine.fill_pressure + (engine.peak_pressure - engine.fill_pressure)*exp(-time_since_wave/engine.pressure_decay_time);
-cycle_avg_flow = @(hole, hole_count, manifold_pressure) hole_count*trapz(time_since_wave, arrayfun(@(chamber_p) holeFlow(hole, manifold_pressure, chamber_p), chamber_pressure))/engine.wave_period;
+cycle_avg_flow = @(hole, hole_count, manifold_pressure) hole_count*trapz(time_since_wave, holeFlow(hole, manifold_pressure, chamber_pressure))/engine.wave_period;
 injector.ox_manifold_pressure   = solveP01(@(manifold_pressure) cycle_avg_flow(ox_hole, injector.number_of_ox_orifices, manifold_pressure),   engine.ox_mass_flow, engine.fill_pressure);
 injector.fuel_manifold_pressure = solveP01(@(manifold_pressure) cycle_avg_flow(fuel_hole, injector.number_of_fuel_orifices, manifold_pressure), engine.fuel_mass_flow, engine.fill_pressure);
 injector.ox_injector_stiffness   = injector.ox_manifold_pressure/engine.chamber_pressure - 1;
@@ -60,8 +60,8 @@ injector.fuel_block_time = min(block_time(injector.fuel_manifold_pressure), engi
 injector.injector_recovery_time = max(injector.ox_block_time, injector.fuel_block_time);
 injector.recovery_fraction = injector.injector_recovery_time/engine.wave_period;
 injector.time_since_wave = time_since_wave; injector.chamber_pressure_history = chamber_pressure;
-injector.ox_flow_history   = injector.number_of_ox_orifices*arrayfun(@(chamber_p) holeFlow(ox_hole, injector.ox_manifold_pressure, chamber_p), chamber_pressure);
-injector.fuel_flow_history = injector.number_of_fuel_orifices*arrayfun(@(chamber_p) holeFlow(fuel_hole, injector.fuel_manifold_pressure, chamber_p), chamber_pressure);
+injector.ox_flow_history   = injector.number_of_ox_orifices*holeFlow(ox_hole, injector.ox_manifold_pressure, chamber_pressure);
+injector.fuel_flow_history = injector.number_of_fuel_orifices*holeFlow(fuel_hole, injector.fuel_manifold_pressure, chamber_pressure);
 [~, choke_pressure] = holeFlow(ox_hole, injector.ox_manifold_pressure, 0);
 injector.ox_choked_fraction = mean(chamber_pressure <= choke_pressure);
 [~, choke_pressure] = holeFlow(fuel_hole, injector.fuel_manifold_pressure, 0);
@@ -87,8 +87,9 @@ manifold_pressure = exp(fzero(residual, [log_low log_high]));
 end
 
 function [mass_flow, choke_pressure] = holeFlow(hole, manifold_pressure, back_pressure)
-% mass flow through one orifice [kg/s]; pstar = exit pressure when choked
-if back_pressure >= manifold_pressure, mass_flow = 0; choke_pressure = NaN; return; end
+% mass flow through one orifice [kg/s] for one or many back pressures; choke_pressure = exit pressure when choked
+mass_flow = zeros(size(back_pressure)); choke_pressure = NaN;
+if all(back_pressure >= manifold_pressure), return; end
 heat_ratio = hole.gas.specific_heat_ratio; gas_constant = hole.gas.gas_constant; gas_temp = hole.gas.stagnation_temperature;
 hole_area = pi*hole.diameter^2/4;
 fanno = @(mach) (1 - mach.^2)./(heat_ratio*mach.^2) + (heat_ratio + 1)/(2*heat_ratio)*log((heat_ratio + 1)*mach.^2./(2 + (heat_ratio - 1)*mach.^2));
@@ -106,12 +107,12 @@ end
 inlet_pressure = manifold_pressure*(1 + (heat_ratio - 1)/2*inlet_mach^2)^(-heat_ratio/(heat_ratio - 1));
 choke_pressure = inlet_pressure*inlet_mach*sqrt((1 + (heat_ratio - 1)/2*inlet_mach^2)/((heat_ratio + 1)/2));
 choked_flow = hole.discharge_coefficient*choked_flow;
-if back_pressure <= choke_pressure
-    mass_flow = choked_flow;
-else
+is_choked = back_pressure <= choke_pressure;
+is_unchoked = ~is_choked & back_pressure < manifold_pressure;       % at or above the manifold pressure: blocked, no flow
+mass_flow(is_choked) = choked_flow;
+if any(is_unchoked)
     % unchoked: compressible orifice equation scaled to match the choked friction flow
     isentropic_flux = @(pressure_ratio) sqrt(2*heat_ratio/((heat_ratio - 1)*gas_constant*gas_temp)*max(pressure_ratio.^(2/heat_ratio) - pressure_ratio.^((heat_ratio + 1)/heat_ratio), 0));
-    mass_flow = choked_flow*isentropic_flux(back_pressure/manifold_pressure)/isentropic_flux(choke_pressure/manifold_pressure);
-    mass_flow = min(mass_flow, choked_flow);
+    mass_flow(is_unchoked) = min(choked_flow*isentropic_flux(back_pressure(is_unchoked)/manifold_pressure)/isentropic_flux(choke_pressure/manifold_pressure), choked_flow);
 end
 end
