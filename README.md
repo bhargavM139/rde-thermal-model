@@ -8,6 +8,33 @@ The starting point was the transient heat-transfer approach in T. Gurshin's MS t
 
 > **The default inputs are an illustrative example engine, not any real design.** Every number in `rdeInputs.m` is a round example value. Replace them with your own engine's values.
 
+## Check against hot-fire data
+
+`run_validation` compares the predicted chamber heat flux with two published water-cooled methane/oxygen RDEs. Nothing is tuned to either one.
+
+![Predicted vs measured heat flux for both engines](docs/validation_parity.png)
+
+| Data | Mean error before the two corrections | Mean error now |
+|---|---|---|
+| UAH 76.8 mm, 6 flow rates x 7 stations, thesis values | -46% | +11% |
+| Same UAH tests, conference-paper values | -32% | +39% |
+| Purdue 1.6 in, 7 tests, calorimeter average | -65% | -42% |
+
+The first version of the model read low on both engines. Two causes were found and corrected, neither with a fitted constant:
+
+- **Lost mass flow** (`conserve_axial_mass_flow`): between waves the pressure fell so far that sonic flow could carry only part of the propellant flow out of the chamber.
+- **Laminar boundary layer** (`channel_turbulence`): the layer behind each wave was treated as laminar for most of the cycle, although the annulus itself is a turbulent duct.
+
+What is still wrong:
+
+- The two published versions of the UAH data differ by about 20%. The corrections bring the model closer to the thesis values but overshoot the conference-paper values.
+- Heat flux grows too fast with flow rate: mass flux to the power 0.74, against 0.37 measured at UAH.
+- The Purdue engine is still under-predicted by about 40%. The reason is not known.
+
+![Heat flux along the UAH chamber at six flow rates](docs/validation_uah.png)
+
+Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 20240015056 (UAH, values read from the figures); J. Smallwood, PhD dissertation, Purdue University, 2024, Table 5.2.
+
 ## What it models
 
 **Engine sizing and the wave cycle** (`rdeSizing`, `rdeDetonation`)
@@ -26,6 +53,7 @@ The starting point was the transient heat-transfer approach in T. Gurshin's MS t
 **Gas-side heat flux over one wave cycle** (`rdeWaveHeatFlux`)
 - The boundary layer restarts behind every wave (Mirels-type), with laminar-to-turbulent transition.
 - An equilibrium (enthalpy-driven) boundary layer, so heat released when dissociated species recombine at the cooler wall is included.
+- Turbulent duct flow as the lower limit between waves, and axial flow that carries the full propellant flow.
 - Gray-gas radiation.
 - A fill-layer mixing zone.
 
@@ -76,6 +104,9 @@ Every input, with its units and notes, is in `rdeInputs.m`.
 Other scripts:
 - `run_calibration`: fits the heat-transfer multiplier to thermocouple data. Until you supply your own, it checks itself on synthetic data.
 - `run_uncertainty`: runs the sensitivity study.
+- `run_validation`: compares the model with the published hot-fire data (about 1 minute).
+
+To run the automated checks from the repository folder: `runtests('tests')`.
 
 The model was tested with MATLAB R2026a. A default run takes about 1–2 minutes.
 
@@ -91,6 +122,6 @@ python gen_tables.py
 ## Limitations
 
 - **Wave cycle:** the pressure decay behind each wave and the injector recovery are reduced-order models. Tune `pressure_decay_time_fraction` to measured chamber pressure.
-- **Heat-transfer level:** calibrate `gas_heat_transfer_coeff_multiplier` against thermocouple data before trusting absolute temperatures.
+- **Heat-transfer level:** errors of about 40% against hot-fire data are possible (see above). Calibrate `gas_heat_transfer_coeff_multiplier` against thermocouple data before trusting absolute temperatures.
 - **Regen and water cooling:** these modes are steady state. Only the heat-sink mode is transient.
 - **Material data:** properties in `wallMaterial.m` are approximate handbook curves.
