@@ -23,6 +23,7 @@ function inputs = rdeInputs(varargin)
 %                    truncated spike, with a methane film on the spike.
 %   'RL10-class'     RL10 propellant flow (37.391 lbm/s) with GCH4/GOX, a
 %                    regeneratively cooled copper chamber and a conical nozzle.
+%   'UAH-RDRE'       published water-cooled test engine used by run_validation.
 %
 % Units are in the field names.
 % 'auto' means the model computes the value (explained next to it).
@@ -345,8 +346,21 @@ switch upper(strrep(preset, ' ', ''))
         inputs.inner_flow_fraction = 'auto';
         inputs.film.enable = true;
         inputs.film.mass_flow_kgs = 0.01;
+    case 'UAH-RDRE'
+        % University of Alabama in Huntsville water-cooled calorimeter RDRE, straight center body
+        % (M. Maybee thesis, NTRS 20250002850; SciTech paper, NTRS 20240015056). Used by
+        % run_validation.m to compare the chamber heat flux with measurements. Not tuned: every
+        % heat-transfer input keeps its default.
+        inputs.outer_diameter_mm = 76.8;
+        inputs.annulus_gap_mm = 6.65;               % 63.5 mm straight center body
+        inputs.chamber_length_mm = 76.8;            % diameter/length = 1
+        inputs.ox_fuel_ratio = 3.989/1.1;           % phi = 1.1
+        inputs.total_mass_flow_kgs = 242.9*pi/4*(0.0768^2 - 0.0635^2);  % 242.9 kg/m2s case; tests span 103-314
+        inputs.number_of_waves = 3;                 % +3/-3 counter-rotating at this flow (the model only has co-rotating waves)
+        inputs.wall_material_chamber = 'GRCop-84';  % hardware is GRCop-42 (not in wallMaterial.m)
+        inputs.outer_wall_thickness_mm = 12.7;      % heat-sink version of the outer body
     otherwise
-        error('rdeInputs: unknown preset "%s" (example, example-regen, example-water-film, example-regen-film or RL10-class).', preset);
+        error('rdeInputs: unknown preset "%s" (example, example-regen, example-water-film, example-regen-film, RL10-class or UAH-RDRE).', preset);
 end
 
 %% ================================================================ overrides
