@@ -96,6 +96,8 @@ inputs.boundary_layer_chemistry = 'equilibrium'; % 'equilibrium': heat flux driv
                                     %  recombining at the cool wall adds heat; 'frozen': cp*(T_aw - T_w)
 inputs.gas_emissivity = 0.07;        % gray-gas emissivity of the burned gas across the annulus at the chamber
                                     %  pressure (H2O + CO2, path ~1.8 x gap; Hottel-chart estimate, PLACEHOLDER)
+inputs.conserve_axial_mass_flow = true;      % true: pressure above the fill height stays high enough to carry the propellant
+                                    %  flow out; false: falls to the fill pressure (model before 2026-12-23)
 
 %% Nozzle
 inputs.nozzle_type = 'aerospike'; % 'aerospike' (external spike, Angelino contour)

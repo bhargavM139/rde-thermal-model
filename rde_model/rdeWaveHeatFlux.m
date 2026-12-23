@@ -69,6 +69,13 @@ equilibrium_chemistry = strcmpi(inputs.boundary_layer_chemistry, 'equilibrium');
 % the gas only reaches the burned state after the detonation's reaction zone (about one
 % cell size) has passed; the laminar 1/sqrt(tau) law is not applied before that
 reaction_zone_time = engine.cell_size/engine.wave_speed;
+% lowest pressure at which the burned gas can carry the propellant flow out of the annulus:
+% density*sound speed = mass flux (sonic). Below it the axial speed cap would lose mass flow.
+if inputs.conserve_axial_mass_flow
+    sonic_pressure = detonation.pressure*exp(interp1(log(isentrope.density.*isentrope.sound_speed), log_pressure_ratios, log(engine.mass_flow/engine.annulus_area), 'linear', 'extrap'));
+else
+    sonic_pressure = 0;
+end
 for station = 1:station_count
     height = positions(station);
     % local peak of the pressure pulse
@@ -77,13 +84,18 @@ for station = 1:station_count
     else
         local_peak_pressure = fill_pressure + (engine.peak_pressure - fill_pressure)*exp(-(height - fill_height)/(inputs.pulse_decay_length_over_fill_height*fill_height));
     end
-    pressure = fill_pressure + (local_peak_pressure - fill_pressure)*exp(-time_since_wave/engine.pressure_decay_time);
+    % pressure between waves: the fill pressure in the fresh layer, at least the sonic pressure above it
+    above_fill = 0.5*erfc((fill_height - height)/(max(inputs.fill_mixing_layer_fraction, 1e-3)*fill_height));
+    base_pressure = fill_pressure + above_fill*max(sonic_pressure - fill_pressure, 0);
+    local_peak_pressure = max(local_peak_pressure, base_pressure);
+    pressure = base_pressure + (local_peak_pressure - base_pressure)*exp(-time_since_wave/engine.pressure_decay_time);
     isentrope_pressure_ratio = pressure/detonation.pressure;                                   % position on the product isentrope
     gas_temp  = isentrope_at('temperature', isentrope_pressure_ratio);  density = isentrope_at('density', isentrope_pressure_ratio);  sound_speed = isentrope_at('sound_speed', isentrope_pressure_ratio);
     heat_capacity = isentrope_at('frozen_heat_capacity', isentrope_pressure_ratio); viscosity = isentrope_at('viscosity', isentrope_pressure_ratio); prandtl = isentrope_at('prandtl_number', isentrope_pressure_ratio); molecular_weight = isentrope_at('molecular_weight', isentrope_pressure_ratio);
-    swirl_speed = detonation.gas_speed_behind_wave*wave_speed_fraction*(pressure - fill_pressure)/(engine.peak_pressure - fill_pressure);
+    swirl_speed = detonation.gas_speed_behind_wave*wave_speed_fraction*(pressure - base_pressure)/(engine.peak_pressure - fill_pressure);
     axial_speed  = min(engine.mass_flow./(density*engine.annulus_area), sound_speed);
     gas_speed   = sqrt(swirl_speed.^2 + axial_speed.^2);
+    wave.axial_mass_flux(station,:) = density.*axial_speed;
     recovery_factor   = prandtl.^(1/3);
     adiabatic_wall_temp = gas_temp + recovery_factor.*gas_speed.^2./(2*heat_capacity);
     % enthalpy driving potential of the burned gas: recovery enthalpy minus the enthalpy
@@ -159,4 +171,6 @@ for harmonic = 1:harmonic_count
 end
 wave.angular_frequency = angular_frequency;
 wave.axial_position = positions(:);
+% share of the propellant mass flux the burned gas carries at each height (1 = mass conserved; the fresh layer is still filling below the fill height)
+wave.axial_mass_flux_fraction = trapz(time_since_wave, wave.axial_mass_flux, 2)/wave_period/(engine.mass_flow/engine.annulus_area);
 end
