@@ -134,6 +134,16 @@ for station = 1:station_count
     laminar_heat_transfer_coeff  = sqrt(reference_conductivity.*reference_density.*heat_capacity./(pi*max(time_since_wave, reaction_zone_time)));    % no faster than just behind the reaction zone
     turbulent_weight  = min(max(log(reynolds/inputs.boundary_layer_transition_Re)/log(2), 0), 1);   % transition over Re_tr .. 2 Re_tr
     gas_heat_transfer_coeff  = inputs.gas_heat_transfer_coeff_multiplier*((1 - turbulent_weight).*laminar_heat_transfer_coeff + turbulent_weight.*turbulent_heat_transfer_coeff);
+    if inputs.channel_turbulence
+        % the annulus itself is a turbulent duct (Re on the hydraulic diameter ~2e4-1e5), so between
+        % waves the wall never sees less than ordinary turbulent duct flow: St = 0.023 Re^-0.2 Pr^-0.6,
+        % with the local thermal-entry factor 1 + (1/3)(Dh/z)^(2/3) already used for the coolant passages
+        duct_reynolds = max(reference_density.*gas_speed*engine.hydraulic_diameter./reference_viscosity, 1);
+        entry_factor = 1 + (1/3)*(engine.hydraulic_diameter/max(height, engine.hydraulic_diameter))^(2/3);
+        duct_heat_transfer_coeff = entry_factor*0.023*duct_reynolds.^(-0.2).*prandtl.^(-0.6).*reference_density.*gas_speed.*heat_capacity;
+        duct_heat_transfer_coeff(duct_reynolds < 4000) = 0;                  % laminar/transitional duct: no floor
+        gas_heat_transfer_coeff = max(gas_heat_transfer_coeff, inputs.gas_heat_transfer_coeff_multiplier*duct_heat_transfer_coeff);
+    end
     if equilibrium_chemistry
         % q = (h/cp)*(H_aw - H_w): burned gas with recombination, fresh gas sensible only
         enthalpy_difference = (1 - fresh_fraction).*burned_enthalpy_difference + fresh_fraction.*engine.fresh_heat_capacity.*(engine.fill_temp - wall_temp(station));
