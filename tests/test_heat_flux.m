@@ -8,7 +8,7 @@ function setupOnce(test)
 root = fileparts(fileparts(mfilename('fullpath')));
 test.applyFixture(matlab.unittest.fixtures.PathFixture({fullfile(root, 'rde_model'), fullfile(root, 'support')}));
 test.TestData.inputs = rdeInputs('preset', 'UAH-RDRE');
-test.TestData.engine = rdeSizing(test.TestData.inputs, test.TestData.inputs.fuel_injection_temp_K);
+test.TestData.engine = rdeEngineState(test.TestData.inputs, test.TestData.inputs.fuel_injection_temp_K);
 test.TestData.heights = linspace(0, test.TestData.engine.chamber_length, 25)';
 end
 
@@ -57,4 +57,42 @@ wave = heatFlux(test, true, true);
 model = interp1(test.TestData.heights/test.TestData.engine.chamber_length, wave.avg_heat_flux/1e6, data.x_over_L);
 verifyNotEmpty(test, data);
 verifyEqual(test, mean(model), mean(data.heat_flux_MWm2), 'RelTol', 0.25);
+end
+
+function testWallHeatBalance(test)
+% the heat the gas has lost at the annulus exit equals the heat flux integrated over both walls
+engine = test.TestData.engine; energy = engine.gas_energy;
+wave = rdeWaveHeatFlux(test.TestData.inputs, engine, energy.wall_loss_positions, test.TestData.inputs.heat_loss_wall_temp_K);
+wall_heat = trapz(wave.axial_position, wave.avg_heat_flux)*2*pi*(engine.annulus_outer_radius + engine.annulus_inner_radius);
+verifyEqual(test, engine.mass_flow*energy.wall_loss_per_mass(end), wall_heat, 'RelTol', 0.01);
+end
+
+function testNoLossMatchesPlainSizing(test)
+% with the wall loss off and complete burning, nothing may change
+inputs = test.TestData.inputs; inputs.include_wall_heat_loss = false;
+plain = rdeSizing(inputs, inputs.fuel_injection_temp_K); engine = rdeEngineState(inputs, inputs.fuel_injection_temp_K);
+verifyEqual(test, engine.chamber_pressure, plain.chamber_pressure);
+a = rdeWaveHeatFlux(inputs, plain, test.TestData.heights, 600); b = rdeWaveHeatFlux(inputs, engine, test.TestData.heights, 600);
+verifyEqual(test, b.avg_heat_flux, a.avg_heat_flux);
+end
+
+function testCooledGasLosesTheRequestedHeat(test)
+% enthalpy balance, and c* against a full Cantera equilibrium expansion (4 bar, O/F 3.626, 2 and 4 MJ/kg removed)
+start = 3230; ratio = 3.989/1.1; expected = [0.9389 0.8674]; drops = [2e6 4e6];
+for index = 1:2
+    cooled = rdeCooledGas('CH4/GOX', ratio, 4e5, start, drops(index));
+    lost = rdeGasEnthalpy('CH4/GOX', ratio, 4e5, start) - rdeGasEnthalpy('CH4/GOX', ratio, 4e5, cooled.temperature);
+    verifyEqual(test, lost, drops(index), 'RelTol', 1e-4);
+    verifyEqual(test, cooled.characteristic_velocity, expected(index), 'RelTol', 0.01);
+end
+end
+
+function testBurnedFractionFromPressure(test)
+% setting the fraction and then reading it back from the resulting pressure must agree
+inputs = test.TestData.inputs; inputs.burned_fraction = 0.8;
+engine = rdeEngineState(inputs, inputs.fuel_injection_temp_K);
+verifyLessThan(test, engine.chamber_pressure, test.TestData.engine.chamber_pressure);
+inputs.burned_fraction = 'from_pressure'; inputs.measured_chamber_pressure_kPa = engine.chamber_pressure/1e3;
+recovered = rdeEngineState(inputs, inputs.fuel_injection_temp_K);
+verifyEqual(test, recovered.gas_energy.burned_fraction, 0.8, 'AbsTol', 0.01);
 end
