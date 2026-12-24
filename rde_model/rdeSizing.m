@@ -1,7 +1,9 @@
-function engine = rdeSizing(inputs, fuel_temp)
+function engine = rdeSizing(inputs, fuel_temp, gas_energy)
 % RDESIZING  RDE geometry, operating pressures and wave dynamics.
 %
 %   g = rdeSizing(in, fuel_temp)       fuel_temp = fuel injection temperature [K]
+%   g = rdeSizing(in, fuel_temp, gas_energy)   gas that lost heat to the walls or burned incompletely
+%                                    (called by rdeEngineState, which works out gas_energy)
 %
 % Steps (all RDE-native, no RL10 geometry):
 %  1) Annulus from D_outer and gap:  annulus_area = pi*(Ro^2 - Ri^2)
@@ -16,6 +18,9 @@ function engine = rdeSizing(inputs, fuel_temp)
 %        h* = (12+/-5)*lambda, gap_min = 0.2*h*, min_diameter = 28*lambda,
 %        min_chamber_length = 2*h*, wave spacing >= (7+/-2)*h
 
+if nargin < 3, gas_energy = struct('wall_loss_per_mass', 0, 'unburned_drop', 0); end
+total_enthalpy_drop = gas_energy.wall_loss_per_mass(end) + gas_energy.unburned_drop;     % at the annulus exit [J/kg]
+engine.gas_energy = gas_energy;
 engine.propellant = inputs.propellant;
 switch upper(strrep(inputs.propellant, ' ', ''))
     case {'CH4/GOX', 'CH4/O2', 'GCH4/GOX'}, engine.fuel = 'CH4';
@@ -46,11 +51,21 @@ chamber_pressure = 1e6;
 for iteration = 1:30
     cea = CEA('eq', chamber_pressure, 'Pa', engine.ox_fuel_ratio, [], engine.fuel, engine.fuel_temp, 1, 'O2', 290, 1, [], 1.0, 'x', 1, 0);
     characteristic_velocity = cea('cstar'); characteristic_velocity = characteristic_velocity(1);
+    if total_enthalpy_drop > 0
+        flame_temps = cea('t');
+        cooled = rdeCooledGas(engine.propellant, engine.ox_fuel_ratio, chamber_pressure, flame_temps(1), total_enthalpy_drop);
+        characteristic_velocity = characteristic_velocity*cooled.characteristic_velocity;
+    end
     new_chamber_pressure = engine.mass_flow*inputs.characteristic_velocity_efficiency*characteristic_velocity/engine.annulus_area;
     if abs(new_chamber_pressure - chamber_pressure) < 1e-6*chamber_pressure, chamber_pressure = new_chamber_pressure; break; end
     chamber_pressure = new_chamber_pressure;
 end
 engine.chamber_pressure = chamber_pressure; engine.characteristic_velocity = characteristic_velocity;
+if total_enthalpy_drop > 0                                 % gas entering the nozzle: cooler, slower, denser
+    scales = struct('t', cooled.temperature/flame_temps(1), 'mw', cooled.molecular_weight, 'cpfr', cooled.frozen_heat_capacity, 'visc', cooled.viscosity, ...
+        'gammas', cooled.specific_heat_ratio, 'rho', cooled.density, 'son', cooled.sound_speed, 'cstar', cooled.characteristic_velocity);
+    for name = fieldnames(scales)', cea(name{1}) = cea(name{1})*scales.(name{1}); end
+end
 engine.chamber_cea_properties = cea;                       % chamber (station 1) and annulus exit (station 2, M = 1)
 
 % ---------------------------------------------------------------- wave cycle / fill pressure

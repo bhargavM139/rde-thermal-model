@@ -22,6 +22,8 @@ function wave = rdeWaveHeatFlux(inputs, engine, positions, wall_temp)
 %  * Gas speed relative to the wall = sqrt(u_theta^2 + u_z^2): azimuthal
 %    particle speed behind the wave (decays with the pressure pulse) plus the
 %    mean axial through-flow mdot/(rho*annulus_area), capped at the sound speed.
+%  * Heat already lost to the walls below height z, and heat not released because some propellant
+%    did not burn, are taken out of the burned gas (engine.gas_energy, from rdeEngineState).
 %  * Heat-transfer coefficient: the boundary layer restarts at every wave passage
 %    (Mirels 1956, boundary layer behind a moving shock). Just behind the wave it
 %    is laminar, the impulsively-started-wall limit of Mirels' solution:
@@ -53,7 +55,7 @@ time_since_wave = wave_period*[0, logspace(-5, 0, cycle_points - 1)];
 detonation = engine.detonation;
 isentrope = detonation.isentrope;
 log_pressure_ratios = log(isentrope.pressure_ratio);
-isentrope_at = @(field_name, isentrope_pressure_ratio) interp1(log_pressure_ratios, isentrope.(field_name), log(min(max(isentrope_pressure_ratio, isentrope.pressure_ratio(end)), 1)), 'linear');
+isentrope_at = @(isentrope, field_name, isentrope_pressure_ratio) interp1(log_pressure_ratios, isentrope.(field_name), log(min(max(isentrope_pressure_ratio, isentrope.pressure_ratio(end)), 1)), 'linear');
 
 fill_pressure = engine.fill_pressure; fill_height = engine.fill_height;
 wave_speed_fraction = inputs.wave_speed_fraction;
@@ -69,15 +71,21 @@ equilibrium_chemistry = strcmpi(inputs.boundary_layer_chemistry, 'equilibrium');
 % the gas only reaches the burned state after the detonation's reaction zone (about one
 % cell size) has passed; the laminar 1/sqrt(tau) law is not applied before that
 reaction_zone_time = engine.cell_size/engine.wave_speed;
-% lowest pressure at which the burned gas can carry the propellant flow out of the annulus:
-% density*sound speed = mass flux (sonic). Below it the axial speed cap would lose mass flow.
-if inputs.conserve_axial_mass_flow
-    sonic_pressure = detonation.pressure*exp(interp1(log(isentrope.density.*isentrope.sound_speed), log_pressure_ratios, log(engine.mass_flow/engine.annulus_area), 'linear', 'extrap'));
-else
-    sonic_pressure = 0;
+% heat missing from the burned gas at each station [J/kg]: wall loss upstream + unburned propellant
+enthalpy_drop = engine.gas_energy.unburned_drop*ones(station_count, 1);
+if isfield(engine.gas_energy, 'wall_loss_positions')
+    enthalpy_drop = enthalpy_drop + interp1(engine.gas_energy.wall_loss_positions, engine.gas_energy.wall_loss_per_mass, min(positions(:), engine.chamber_length));
 end
 for station = 1:station_count
     height = positions(station);
+    isentrope = cooledIsentrope(engine, detonation.isentrope, enthalpy_drop(station));
+    % lowest pressure at which the burned gas can carry the propellant flow out of the annulus:
+    % density*sound speed = mass flux (sonic). Below it the axial speed cap would lose mass flow.
+    if inputs.conserve_axial_mass_flow
+        sonic_pressure = detonation.pressure*exp(interp1(log(isentrope.density.*isentrope.sound_speed), log_pressure_ratios, log(engine.mass_flow/engine.annulus_area), 'linear', 'extrap'));
+    else
+        sonic_pressure = 0;
+    end
     % local peak of the pressure pulse
     if height <= fill_height
         local_peak_pressure = engine.peak_pressure;
@@ -90,8 +98,8 @@ for station = 1:station_count
     local_peak_pressure = max(local_peak_pressure, base_pressure);
     pressure = base_pressure + (local_peak_pressure - base_pressure)*exp(-time_since_wave/engine.pressure_decay_time);
     isentrope_pressure_ratio = pressure/detonation.pressure;                                   % position on the product isentrope
-    gas_temp  = isentrope_at('temperature', isentrope_pressure_ratio);  density = isentrope_at('density', isentrope_pressure_ratio);  sound_speed = isentrope_at('sound_speed', isentrope_pressure_ratio);
-    heat_capacity = isentrope_at('frozen_heat_capacity', isentrope_pressure_ratio); viscosity = isentrope_at('viscosity', isentrope_pressure_ratio); prandtl = isentrope_at('prandtl_number', isentrope_pressure_ratio); molecular_weight = isentrope_at('molecular_weight', isentrope_pressure_ratio);
+    gas_temp  = isentrope_at(isentrope, 'temperature', isentrope_pressure_ratio);  density = isentrope_at(isentrope, 'density', isentrope_pressure_ratio);  sound_speed = isentrope_at(isentrope, 'sound_speed', isentrope_pressure_ratio);
+    heat_capacity = isentrope_at(isentrope, 'frozen_heat_capacity', isentrope_pressure_ratio); viscosity = isentrope_at(isentrope, 'viscosity', isentrope_pressure_ratio); prandtl = isentrope_at(isentrope, 'prandtl_number', isentrope_pressure_ratio); molecular_weight = isentrope_at(isentrope, 'molecular_weight', isentrope_pressure_ratio);
     swirl_speed = detonation.gas_speed_behind_wave*wave_speed_fraction*(pressure - base_pressure)/(engine.peak_pressure - fill_pressure);
     axial_speed  = min(engine.mass_flow./(density*engine.annulus_area), sound_speed);
     gas_speed   = sqrt(swirl_speed.^2 + axial_speed.^2);
@@ -183,4 +191,14 @@ wave.angular_frequency = angular_frequency;
 wave.axial_position = positions(:);
 % share of the propellant mass flux the burned gas carries at each height (1 = mass conserved; the fresh layer is still filling below the fill height)
 wave.axial_mass_flux_fraction = trapz(time_since_wave, wave.axial_mass_flux, 2)/wave_period/(engine.mass_flow/engine.annulus_area);
+end
+
+function isentrope = cooledIsentrope(engine, isentrope, enthalpy_drop)
+% product isentrope after the gas has lost enthalpy_drop, each point at its own pressure
+if enthalpy_drop <= 0, return; end
+cooled = rdeCooledGas(engine.propellant, engine.ox_fuel_ratio, isentrope.pressure, isentrope.temperature, enthalpy_drop);
+isentrope.temperature = cooled.temperature;
+for name = {'density', 'sound_speed', 'frozen_heat_capacity', 'viscosity', 'molecular_weight'}
+    isentrope.(name{1}) = isentrope.(name{1}).*cooled.(name{1});
+end
 end
