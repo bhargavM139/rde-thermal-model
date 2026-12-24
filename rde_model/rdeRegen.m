@@ -60,6 +60,7 @@ if isscalar(circuits)
         regen.total_heat_rate = regen.circuit_results.heat_rate;
     end
     regen.injected_mass_flow = regen.circuit_results.outlet_mass_flow;
+    regen = applyRegenChecks(regen, inputs, engine);
     return
 end
 if strcmpi(inputs.inner_flow_fraction, 'auto')
@@ -96,6 +97,7 @@ if regen.failed
         'cooling design cannot carry this heat load. Change coolant flow/pressure or channel size.'], ...
         strjoin({regen.circuit_results([regen.circuit_results.failed]).name}, ' and '));
     regen.outlet_temp = NaN; regen.outlet_pressure_kPa = NaN; regen.total_heat_rate = NaN;
+    regen = applyRegenChecks(regen, inputs, engine);
     return
 end
 % mixed outlet (film coolant has already left the center circuit)
@@ -106,6 +108,7 @@ regen.outlet_temp = fzero(@(temp) refpropm('H','T',temp,'P',outlet_pressure,flui
 regen.outlet_pressure_kPa = outlet_pressure;
 regen.total_heat_rate = regen.circuit_results(1).heat_rate + regen.circuit_results(2).heat_rate;
 regen.injected_mass_flow = outer_flow + inner_flow;
+regen = applyRegenChecks(regen, inputs, engine);
 
     function temp_difference = diffOut(fraction)
         outer_result = march_circuit(circuits(1), (1 - fraction)*coolant_flow);
@@ -288,4 +291,96 @@ function effective_heat_transfer_coeff = finEff(coolant_heat_transfer_coeff, wal
 fin_parameter = sqrt(2*coolant_heat_transfer_coeff/(wall_conductivity*rib_width));
 fin_efficiency = tanh(fin_parameter*channel_height)/(fin_parameter*channel_height);
 effective_heat_transfer_coeff = coolant_heat_transfer_coeff*(channel_width + 2*fin_efficiency*channel_height)/channel_pitch;
+end
+
+function regen = applyRegenChecks(regen, inputs, engine)
+% Post-march checks:
+%   1) Outlet pressure >= required fuel-manifold (or ambient) pressure + margin
+%   2) Methane coking: coolant-side wall temperature <= methane_coking_temp_limit_K
+if isfield(inputs, 'regen_outlet_pressure_margin_MPa'), margin_kPa = inputs.regen_outlet_pressure_margin_MPa*1e3; else, margin_kPa = 0; end
+if isfield(inputs, 'methane_coking_temp_limit_K'), coking_limit_K = inputs.methane_coking_temp_limit_K; else, coking_limit_K = 700; end
+
+if strcmpi(inputs.coolant, 'fuel') && isfield(engine, 'injector') && isfield(engine.injector, 'fuel_manifold_pressure')
+    required_pressure_kPa = engine.injector.fuel_manifold_pressure/1e3 + margin_kPa;
+    pressure_target = 'fuel manifold';
+elseif strcmpi(inputs.coolant, 'fuel')
+    required_pressure_kPa = engine.chamber_pressure/1e3 + margin_kPa;
+    pressure_target = 'chamber';
+else
+    required_pressure_kPa = inputs.ambient_pressure_kPa + margin_kPa;
+    pressure_target = 'ambient';
+end
+
+check_coking = strcmpi(regen.fluid, 'CH4');
+
+for k = 1:numel(regen.circuit_results)
+    circuit = regen.circuit_results(k);
+    if circuit.failed || ~isfinite(circuit.outlet_pressure_kPa)
+        regen.circuit_results(k).outlet_pressure_margin_kPa = NaN;
+        regen.circuit_results(k).outlet_pressure_ok = false;
+    else
+        regen.circuit_results(k).outlet_pressure_margin_kPa = circuit.outlet_pressure_kPa - required_pressure_kPa;
+        regen.circuit_results(k).outlet_pressure_ok = regen.circuit_results(k).outlet_pressure_margin_kPa >= 0;
+    end
+
+    station_count = numel(circuit.coolant_side_wall_temp);
+    if any(isfinite(circuit.coolant_side_wall_temp))
+        [max_twc, max_idx] = max(circuit.coolant_side_wall_temp);
+        regen.circuit_results(k).max_coolant_side_wall_temp = max_twc;
+        regen.circuit_results(k).max_coking_position = circuit.axial_position(max_idx);
+    else
+        regen.circuit_results(k).max_coolant_side_wall_temp = NaN;
+        regen.circuit_results(k).max_coking_position = NaN;
+    end
+
+    if check_coking && ~circuit.failed && isfinite(regen.circuit_results(k).max_coolant_side_wall_temp)
+        regen.circuit_results(k).coking_limit_K = coking_limit_K;
+        regen.circuit_results(k).coking = circuit.coolant_side_wall_temp > coking_limit_K;
+        regen.circuit_results(k).coking_margin_K = coking_limit_K - regen.circuit_results(k).max_coolant_side_wall_temp;
+        regen.circuit_results(k).coking_ok = ~any(regen.circuit_results(k).coking);
+    elseif check_coking
+        regen.circuit_results(k).coking_limit_K = coking_limit_K;
+        regen.circuit_results(k).coking = false(station_count, 1);
+        regen.circuit_results(k).coking_margin_K = NaN;
+        regen.circuit_results(k).coking_ok = false;
+    else
+        regen.circuit_results(k).coking_limit_K = NaN;
+        regen.circuit_results(k).coking = false(station_count, 1);
+        regen.circuit_results(k).coking_margin_K = NaN;
+        regen.circuit_results(k).coking_ok = true;
+    end
+end
+
+regen.required_outlet_pressure_kPa = required_pressure_kPa;
+regen.outlet_pressure_target = pressure_target;
+if regen.failed || ~isfinite(regen.outlet_pressure_kPa)
+    regen.outlet_pressure_margin_kPa = NaN;
+    regen.outlet_pressure_ok = false;
+else
+    regen.outlet_pressure_margin_kPa = regen.outlet_pressure_kPa - required_pressure_kPa;
+    regen.outlet_pressure_ok = regen.outlet_pressure_margin_kPa >= 0;
+end
+
+regen.coking_checked = check_coking;
+if check_coking
+    regen.coking_limit_K = coking_limit_K;
+    if regen.failed
+        regen.max_coolant_side_wall_temp = NaN;
+        regen.coking_margin_K = NaN;
+        regen.coking_ok = false;
+    else
+        regen.max_coolant_side_wall_temp = max([regen.circuit_results.max_coolant_side_wall_temp]);
+        regen.coking_margin_K = coking_limit_K - regen.max_coolant_side_wall_temp;
+        regen.coking_ok = all([regen.circuit_results.coking_ok]);
+    end
+else
+    regen.coking_limit_K = NaN;
+    if regen.failed
+        regen.max_coolant_side_wall_temp = NaN;
+    else
+        regen.max_coolant_side_wall_temp = max([regen.circuit_results.max_coolant_side_wall_temp]);
+    end
+    regen.coking_margin_K = NaN;
+    regen.coking_ok = true;
+end
 end
