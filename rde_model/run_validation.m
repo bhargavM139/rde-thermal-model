@@ -1,4 +1,4 @@
-%% run_validation  Compare the chamber heat flux with published hot-fire data (~1 min)
+%% run_validation  Compare the chamber heat flux with published hot-fire data (~2 min)
 %
 % Data: UAH 76.8 mm GCH4/GOX RDRE with a water-cooled calorimeter wall, straight center
 % body, phi = 1.1, six mass fluxes, stations 2-8 (validation\uah_rdre_straight.csv).
@@ -18,8 +18,11 @@
 %   averages from calorimetry. The starred tests (suspect oxygen flow) are left out. Chamber length
 %   taken as 1 in; wave speed is the preset 0.85 of CJ, one wave.
 %
-% Each engine is also run with channel_turbulence and conserve_axial_mass_flow off, to show what
-% those two corrections do. Neither contains a constant fitted to this data.
+% Each engine is also run with channel_turbulence, conserve_axial_mass_flow and
+% include_wall_heat_loss off, to show what those corrections do. None contains a constant fitted to this data.
+%
+% Last, the UAH tests are repeated with the burned fraction worked out from the measured chamber
+% pressure, to test whether incomplete burning can explain both the pressure and the heat flux.
 
 clearvars; close all; clc
 this_folder = fileparts(mfilename('fullpath'));
@@ -35,32 +38,42 @@ positions = linspace(0, 0.0768, 60)';               % [m] from the injector
 fig = figure('Name', 'Validation', 'Color', 'w', 'Position', [60 60 1250 720]);
 layout = tiledlayout(fig, 2, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
 data.model_MWm2 = nan(height(data), 1); data.model_low_MWm2 = data.model_MWm2; data.model_high_MWm2 = data.model_MWm2; data.model_before_MWm2 = data.model_MWm2;
-model_pressure_kPa = zeros(numel(mass_fluxes), 1);
+[model_pressure_kPa, burned_fraction, heat_flux_from_pressure_MWm2, wall_loss_percent] = deal(zeros(numel(mass_fluxes), 1));
 for test = 1:numel(mass_fluxes)
     rows = data.mass_flux_kgm2s == mass_fluxes(test);
     x = data.x_over_L(rows); measured = data.heat_flux_MWm2(rows);
     waves = waves_per_direction(test); all_curves = [];
     for wave_count = 1:2*waves
         inputs = rdeInputs('preset', 'UAH-RDRE', 'total_mass_flow_kgs', mass_fluxes(test)*annulus_area, 'number_of_waves', wave_count);
-        engine = rdeSizing(inputs, inputs.fuel_injection_temp_K);
+        engine = rdeEngineState(inputs, inputs.fuel_injection_temp_K);
+        if wave_count == waves
+            nominal_engine = engine; nominal_inputs = inputs;
+            before = setSwitches(inputs, false); engine_before = rdeEngineState(before, inputs.fuel_injection_temp_K);
+        end
         for wall_temp = [450 600 800]
             wave = rdeWaveHeatFlux(inputs, engine, positions, wall_temp);
             all_curves(:, end+1) = wave.avg_heat_flux/1e6; %#ok<SAGROW>
             if wave_count == waves && wall_temp == 600
                 nominal = all_curves(:, end);
-                wave = rdeWaveHeatFlux(setSwitches(inputs, false), engine, positions, wall_temp);
+                wave = rdeWaveHeatFlux(before, engine_before, positions, wall_temp);
                 nominal_before = wave.avg_heat_flux(:)/1e6;
             end
         end
     end
-    model_pressure_kPa(test) = engine.chamber_pressure/1e3;
+    model_pressure_kPa(test) = nominal_engine.chamber_pressure/1e3; wall_loss_percent(test) = 100*nominal_engine.gas_energy.wall_loss_fraction;
     low = min(all_curves, [], 2); high = max(all_curves, [], 2); x_model = positions/0.0768;
     data.model_MWm2(rows) = interp1(x_model, nominal, x); data.model_before_MWm2(rows) = interp1(x_model, nominal_before, x);
     data.model_low_MWm2(rows) = interp1(x_model, low, x); data.model_high_MWm2(rows) = interp1(x_model, high, x);
 
+    % burned fraction that gives the measured pressure, and the heat flux that goes with it
+    nominal_inputs.burned_fraction = 'from_pressure'; nominal_inputs.measured_chamber_pressure_kPa = mean(data.chamber_pressure_kPa(rows));
+    engine = rdeEngineState(nominal_inputs, inputs.fuel_injection_temp_K);
+    wave = rdeWaveHeatFlux(nominal_inputs, engine, positions, 600);
+    burned_fraction(test) = engine.gas_energy.burned_fraction; heat_flux_from_pressure_MWm2(test) = mean(interp1(x_model, wave.avg_heat_flux(:)/1e6, x));
+
     nexttile; hold on; grid on; box on
     fill([x_model; flipud(x_model)], [low; flipud(high)], [0.12 0.47 0.71], 'FaceAlpha', 0.18, 'EdgeColor', 'none', 'DisplayName', 'model, wave count and wall temperature unknown')
-    plot(x_model, nominal_before, '--', 'Color', [0.45 0.45 0.45], 'LineWidth', 1.3, 'DisplayName', 'model without the two corrections')
+    plot(x_model, nominal_before, '--', 'Color', [0.45 0.45 0.45], 'LineWidth', 1.3, 'DisplayName', 'model without the corrections')
     plot(x_model, nominal, '-', 'Color', [0.12 0.47 0.71], 'LineWidth', 2, 'DisplayName', 'model, untuned')
     errorbar(x, measured, data.err_low_MWm2(rows), data.err_high_MWm2(rows), 'o', 'Color', [0.1 0.1 0.1], 'MarkerFaceColor', [0.85 0.33 0.1], 'LineWidth', 1, 'DisplayName', 'measured, thesis (95% error bars)')
     plot(x, data.conference_heat_flux_MWm2(rows), 'd', 'Color', [0.35 0.35 0.35], 'LineWidth', 1, 'DisplayName', 'same tests, conference paper')
@@ -78,10 +91,11 @@ purdue.model_MWm2 = nan(height(purdue), 1); purdue.model_before_MWm2 = purdue.mo
 for test = 1:height(purdue)
     inputs = rdeInputs('outer_diameter_mm', 1.6*25.4, 'annulus_gap_mm', 0.14*25.4, 'chamber_length_mm', 25.4, 'number_of_waves', 1, ...
         'ox_fuel_ratio', purdue.ox_fuel_ratio(test), 'total_mass_flow_kgs', purdue.mass_flow_lbms(test)*0.45359237);
-    engine = rdeSizing(inputs, inputs.fuel_injection_temp_K);
+    engine = rdeEngineState(inputs, inputs.fuel_injection_temp_K);
+    before = setSwitches(inputs, false); engine_before = rdeEngineState(before, inputs.fuel_injection_temp_K);
     wall_temp = (purdue.hot_wall_temp_F(test) - 32)/1.8 + 273.15; heights = linspace(0, engine.chamber_length, 40)';
     wave = rdeWaveHeatFlux(inputs, engine, heights, wall_temp);                     purdue.model_MWm2(test) = mean(wave.avg_heat_flux)/1e6;
-    wave = rdeWaveHeatFlux(setSwitches(inputs, false), engine, heights, wall_temp); purdue.model_before_MWm2(test) = mean(wave.avg_heat_flux)/1e6;
+    wave = rdeWaveHeatFlux(before, engine_before, heights, wall_temp); purdue.model_before_MWm2(test) = mean(wave.avg_heat_flux)/1e6;
 end
 
 fig = figure('Name', 'Predicted vs measured', 'Color', 'w', 'Position', [60 60 720 640]); hold on; grid on; box on
@@ -122,6 +136,15 @@ fprintf('  UAH, conference values  %14.0f%% %19.0f%%\n', mean(100*(data.model_be
 fprintf('  Purdue, tests 52-58     %14.0f%% %19.0f%%\n', mean(100*(purdue.model_before_MWm2./purdue.heat_flux_MWm2 - 1)), mean(100*(purdue.model_MWm2./purdue.heat_flux_MWm2 - 1)));
 writetable(purdue, fullfile(this_folder, 'results', 'validation_purdue.csv'));
 
+measured_heat_flux_MWm2 = arrayfun(@(flux) mean(data.heat_flux_MWm2(data.mass_flux_kgm2s == flux)), mass_fluxes);
+measured_pressure_kPa = arrayfun(@(flux) mean(data.chamber_pressure_kPa(data.mass_flux_kgm2s == flux)), mass_fluxes);
+fprintf('\nCan incomplete burning explain the low UAH chamber pressure? (burned fraction set from pressure)\n');
+fprintf('%9s %17s %18s %21s %15s\n', 'kg/m2s', 'wall loss, % heat', 'burned fraction', 'heat flux with it', 'measured');
+fprintf('%9.0f %17.1f %18.2f %21.1f %15.1f\n', [mass_fluxes, wall_loss_percent, burned_fraction, heat_flux_from_pressure_MWm2, measured_heat_flux_MWm2]');
+fprintf('No if the heat flux with it is far below the measured one: most of the pressure shortfall then has another cause.\n');
+writetable(table(mass_fluxes, measured_pressure_kPa, model_pressure_kPa, wall_loss_percent, burned_fraction, heat_flux_from_pressure_MWm2, measured_heat_flux_MWm2), ...
+    fullfile(this_folder, 'results', 'validation_burned_fraction.csv'));
+
 function inputs = setSwitches(inputs, state)
-inputs.channel_turbulence = state; inputs.conserve_axial_mass_flow = state;
+inputs.channel_turbulence = state; inputs.conserve_axial_mass_flow = state; inputs.include_wall_heat_loss = state;
 end
