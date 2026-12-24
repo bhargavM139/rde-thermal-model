@@ -380,6 +380,7 @@ HW_CFG = {'CH4_O2': dict(fuel='CH4', OF=np.round(np.arange(2.0, 6.01, 0.5), 3)),
 HW_P = np.geomspace(1e4, 3e7, 16)
 HW_T = np.arange(250.0, 5001.0, 50.0)
 T_FREEZE = 1800.0
+HW_KEYS = ['h', 'mw', 'cpfr', 'gammas', 'visc']    # the last four are used for gas that has lost heat (rdeCooledGas.m)
 
 
 def hwall_case(args):
@@ -387,25 +388,30 @@ def hwall_case(args):
     G, TR, idx = gases(fuel)
     y_f = 1 / (1 + OF)
     comp = '%s:%g, O2:%g' % (fuel, y_f, 1 - y_f)
-    out = np.zeros((len(HW_P), len(HW_T)))
+    out = np.zeros((len(HW_KEYS), len(HW_P), len(HW_T)))
     for ip, P in enumerate(HW_P):
         G.TPY = T_FREEZE, P, comp; G.equilibrate('TP'); Yfz = G.Y.copy()
         for it, T in enumerate(HW_T):
             if T >= T_FREEZE:
                 G.TPY = T, P, comp; G.equilibrate('TP')
+                props = eq_props(G, TR, idx, P)
             else:
                 G.TPY = T, P, Yfz
-            out[ip, it] = G.enthalpy_mass
+                X = np.zeros(TR.n_species); X[idx] = G.X
+                TR.TPX = T, P, X
+                props = dict(h=G.enthalpy_mass, mw=G.mean_molecular_weight, cpfr=G.cp_mass,
+                             gammas=G.cp_mass / G.cv_mass, visc=TR.viscosity)
+            out[:, ip, it] = [props[k] for k in HW_KEYS]
     return out
 
 
 def build_hwall(pool, name):
     c = HW_CFG[name]
     t0 = time.time()
-    H = np.stack(list(pool.map(hwall_case, [(c['fuel'], of) for of in c['OF']])))
+    A = np.stack(list(pool.map(hwall_case, [(c['fuel'], of) for of in c['OF']])), axis=1)
     sio.savemat(os.path.join(OUT, 'HEQ_%s.mat' % name),
-                dict(OF=c['OF'], p_Pa=HW_P, T_K=HW_T, h=H, T_freeze=T_FREEZE))
-    print('HEQ_%s.mat  %s  %.0f s' % (name, H.shape, time.time() - t0))
+                dict(OF=c['OF'], p_Pa=HW_P, T_K=HW_T, T_freeze=T_FREEZE, **dict(zip(HW_KEYS, A))))
+    print('HEQ_%s.mat  %s  %.0f s' % (name, A.shape, time.time() - t0))
 
 
 if __name__ == '__main__':
