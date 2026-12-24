@@ -35,7 +35,7 @@ What is still wrong:
 
 ### Does incomplete burning explain it?
 
-The measured UAH chamber pressures are 15-29% below the model. One explanation is propellant that never burns. `burned_fraction = 'from_pressure'` tests this by finding the burned fraction that gives the measured pressure:
+The measured UAH chamber pressures are 13-29% below the model. One explanation is propellant that never burns. `burned_fraction = 'from_pressure'` tests this by finding the burned fraction that gives the measured pressure:
 
 | Mass flux [kg/m²s] | Burned fraction needed | Heat flux with it [MW/m²] | Measured [MW/m²] |
 |---|---|---|---|
