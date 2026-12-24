@@ -95,6 +95,13 @@ inputs.boundary_layer_transition_Re = 1e6;         % Reynolds number (distance b
                                     %  turns turbulent; shock-tube data span ~3e5-3e6 (PLACEHOLDER)
 inputs.boundary_layer_chemistry = 'equilibrium'; % 'equilibrium': heat flux driven by enthalpy, so dissociated gas
                                     %  recombining at the cool wall adds heat; 'frozen': cp*(T_aw - T_w)
+inputs.include_wall_heat_loss = true;        % true: heat taken by both walls is removed from the gas as it flows down the
+                                    %  chamber; false: the gas never cools (model before 2026-12-24)
+inputs.heat_loss_wall_temp_K = 600;          % wall temperature used for that heat loss [K] (result changes little with it)
+inputs.burned_fraction = 1.0;        % share of the propellant's heat released, 0-1; lowers gas temperature AND pressure.
+                                    %  'from_pressure': worked out from measured_chamber_pressure_kPa. That lumps in
+                                    %  every other pressure loss, so it reads low (see rdeEngineState)
+inputs.measured_chamber_pressure_kPa = [];   % measured mean chamber pressure, for burned_fraction = 'from_pressure'
 inputs.gas_emissivity = 0.07;        % gray-gas emissivity of the burned gas across the annulus at the chamber
                                     %  pressure (H2O + CO2, path ~1.8 x gap; Hottel-chart estimate, PLACEHOLDER)
 inputs.channel_turbulence = true;            % true: heat transfer between waves is at least turbulent duct flow in the
@@ -123,7 +130,7 @@ inputs.base_heat_factor = 1.0;         % truncated spike base: heat transfer coe
                                     %  saw more heat flux than the channel wall)
 
 %% Performance / instruments
-inputs.characteristic_velocity_efficiency = 1.0;         % c* efficiency (real RDEs often 0.85-0.95); lowers the chamber pressure/EAP
+inputs.characteristic_velocity_efficiency = 1.0;         % c* efficiency (real RDEs often 0.85-0.95); lowers the chamber pressure/EAP only (gas temperature: burned_fraction)
 inputs.ctap_area_ratio = 1.0;        % area at the CTAP (time-averaged pressure) port / throat area (1 = at the throat)
 inputs.base_pressure_ratio = 1.0;        % truncated-spike base pressure / ambient (PLACEHOLDER; <1 = base drag)
 

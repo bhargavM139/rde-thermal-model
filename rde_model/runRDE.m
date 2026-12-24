@@ -34,7 +34,7 @@ if strcmp(fuelOf(inputs), 'H2'), fuel_temp_range = [100 900]; end
 if inputs.verbose, fprintf('Running the RDE model (takes 1-2 minutes)...\n  1/4 sizing the engine and computing the detonation wave\n'); end
 iteration_count = 1; if fuel_coupled, iteration_count = inputs.coupling_iterations; end
 for iteration = 1:iteration_count
-    engine = rdeSizing(inputs, fuel_temp);
+    engine = rdeEngineState(inputs, fuel_temp);
     chamber_positions = linspace(0, engine.chamber_length, inputs.number_of_chamber_stations)';
     [chamber_avg_heat_transfer_coeff, chamber_adiabatic_temps] = deal(zeros(numel(chamber_positions), numel(trial_wall_temps)));
     for index = 1:numel(trial_wall_temps)
@@ -399,7 +399,9 @@ ambient_pressure = inputs.ambient_pressure_kPa*1e3;
 area_ratios = logspace(0, log10(150), 300);
 cea = CEA('eq', engine.chamber_pressure, 'Pa', engine.ox_fuel_ratio, [], engine.fuel, engine.fuel_temp, 1, 'O2', 290, 1, [], area_ratios, 'x', 1, 0);
 pressures = squeeze(cea('p')); mach = squeeze(cea('mach')); sound_speeds = squeeze(cea('son'));
-pressures = pressures(2:end); exit_speeds = mach(2:end).*sound_speeds(2:end); area_ratios = area_ratios(:);
+pressures = pressures(2:end); exit_speeds = mach(2:end).*sound_speeds(2:end);
+ideal_cstar = cea('cstar'); exit_speeds = exit_speeds*(engine.characteristic_velocity/ideal_cstar(1));     % slower exhaust if the gas lost heat (exactly 1 otherwise)
+area_ratios = area_ratios(:);
 perf.characteristic_velocity = engine.characteristic_velocity; perf.chamber_pressure = engine.chamber_pressure;
 geometric_area_ratio = nozzle.geometric_exit_area_ratio;
 geometric_exit_speed = interp1(area_ratios, exit_speeds, geometric_area_ratio); geometric_exit_pressure = interp1(area_ratios, pressures, geometric_area_ratio);
@@ -451,6 +453,11 @@ if isfield(engine, 'injector')
         engine.fill_pressure/pa_per_psi, engine.peak_pressure/pa_per_psi, injector.ox_manifold_pressure/pa_per_psi, engine.fuel, injector.fuel_manifold_pressure/pa_per_psi);
     fprintf('  each wave blocks the injector for %.1f us (%.0f%% of the cycle): O2 %.1f us, %s %.1f us\n', ...
         1e6*injector.injector_recovery_time, 100*injector.recovery_fraction, 1e6*injector.ox_block_time, engine.fuel, 1e6*injector.fuel_block_time);
+end
+if isfield(engine.gas_energy, 'wall_loss_fraction')
+    fprintf('Gas energy: walls take %.1f%% of the heat of combustion inside the chamber; burned fraction %.2f\n', ...
+        100*engine.gas_energy.wall_loss_fraction, engine.gas_energy.burned_fraction);
+    if ~engine.gas_energy.pressure_matched, fprintf('  measured pressure is above what complete burning gives: burned fraction held at 1\n'); end
 end
 wave = results.wave;
 fprintf('Chamber heat flux (outer wall): cycle-average %.2f MW/m^2 (min %.2f, max %.2f), instantaneous peak %.0f MW/m^2\n', ...
