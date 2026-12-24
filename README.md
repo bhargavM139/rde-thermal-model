@@ -84,6 +84,9 @@ Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 2024001505
   - A cooled center body and spike.
   - Spike transpiration or film cooling.
 - `regen`: steady-state regenerative cooling with the fuel or water, coupled to the injection temperature (`rdeRegen`).
+  - Methane coking: flags every station where the coolant-side wall is hotter than `methane_coking_temp_limit_K` (700 K by default).
+  - Coolant choking: stops the run if the coolant passes Mach 0.9 in the channels or feed tube.
+  - Outlet pressure: flags coolant that leaves below the fuel-manifold pressure.
 
 **Structure** (`rdeThermalStress`)
 - Lamé hoop stress, plus thermal stress (von Mises).
@@ -139,4 +142,5 @@ python gen_tables.py
 - **Wave cycle:** the pressure decay behind each wave and the injector recovery are reduced-order models. Tune `pressure_decay_time_fraction` to measured chamber pressure.
 - **Heat-transfer level:** errors of up to about 50% against hot-fire data are possible (see above). Calibrate `gas_heat_transfer_coeff_multiplier` against thermocouple data before trusting absolute temperatures.
 - **Regen and water cooling:** these modes are steady state. Only the heat-sink mode is transient.
+- **Regen presets:** as sized, they exceed the wall temperature limit and the methane coking limit. The solver stops at about 1100 K wall temperature, so the real overshoot may be larger.
 - **Material data:** properties in `wallMaterial.m` are approximate handbook curves.
