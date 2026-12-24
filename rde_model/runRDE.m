@@ -565,6 +565,15 @@ else
     regen = results.regen;
     fprintf('Regen (%s coolant, %.3f kg/s, inner fraction %.2f): outlet %.1f K, %.2f MPa, heat %.2f MW\n', ...
         regen.fluid, regen.mass_flow, regen.inner_flow_fraction, regen.outlet_temp, regen.outlet_pressure_kPa/1e3, regen.total_heat_rate/1e6);
+    if ~regen.failed && isfield(regen, 'required_outlet_pressure_kPa') && isfinite(regen.required_outlet_pressure_kPa)
+        if regen.outlet_pressure_ok
+            fprintf('  outlet pressure check: %.2f MPa >= %.2f MPa required (%s)  (OK, margin +%.2f MPa)\n', ...
+                regen.outlet_pressure_kPa/1e3, regen.required_outlet_pressure_kPa/1e3, regen.outlet_pressure_target, regen.outlet_pressure_margin_kPa/1e3);
+        else
+            fprintf('  outlet pressure check: %.2f MPa < %.2f MPa required (%s)  ** OUTLET PRESSURE TOO LOW (short by %.2f MPa): raise inlet P or enlarge channels **\n', ...
+                regen.outlet_pressure_kPa/1e3, regen.required_outlet_pressure_kPa/1e3, regen.outlet_pressure_target, -regen.outlet_pressure_margin_kPa/1e3);
+        end
+    end
     if strcmpi(inputs.coolant, 'fuel') && regen.mass_flow > results.engine.fuel_mass_flow*1.001
         fprintf('  coolant flow is %.1fx what the engine burns: %.3f kg/s must be dumped overboard (dump cooling)\n', ...
             regen.mass_flow/results.engine.fuel_mass_flow, regen.mass_flow - results.engine.fuel_mass_flow);
@@ -580,6 +589,19 @@ else
         fprintf('  %s wall (%s), %.3f kg/s: max T_wg %.0f K (limit %.0f K), max q %.1f MW/m^2, dP %.2f MPa, coolant speed up to %.0f m/s%s\n', ...
             circuit.name, circuit.material, circuit.mass_flow, max(circuit.gas_side_wall_temp), wall_limit, max(circuit.heat_flux)/1e6, (inputs.coolant_inlet_pressure_MPa*1e3 - circuit.outlet_pressure_kPa)/1e3, max(circuit.velocity), flag_text);
         printPath(circuit, lower(regen.fluid), results);
+        if numel(regen.circuit_results) > 1 && ~circuit.failed && isfield(circuit, 'outlet_pressure_ok') && ~circuit.outlet_pressure_ok
+            fprintf('    ** outlet pressure %.2f MPa < %.2f MPa required (%s) **\n', ...
+                circuit.outlet_pressure_kPa/1e3, regen.required_outlet_pressure_kPa/1e3, regen.outlet_pressure_target);
+        end
+        if isfield(regen, 'coking_checked') && regen.coking_checked && ~circuit.failed && isfinite(circuit.max_coolant_side_wall_temp)
+            if circuit.coking_ok
+                fprintf('    methane coking check: max coolant-side wall T_wc %.0f K <= %.0f K limit  (OK, margin %.0f K)\n', ...
+                    circuit.max_coolant_side_wall_temp, circuit.coking_limit_K, circuit.coking_margin_K);
+            else
+                fprintf('    methane coking check: max coolant-side wall T_wc %.0f K at x = %.1f mm > %.0f K limit  ** METHANE COKING RISK (over by %.0f K) **\n', ...
+                    circuit.max_coolant_side_wall_temp, 1e3*circuit.max_coking_position, circuit.coking_limit_K, -circuit.coking_margin_K);
+            end
+        end
     end
     if regen.film_mass_flow > 0
         isp_total_flow = results.instruments.gross_thrust/((results.engine.mass_flow + regen.film_mass_flow)*9.80665);

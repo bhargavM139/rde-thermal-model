@@ -185,6 +185,12 @@ else
         plot(mm_per_m*circuit.axial_position, circuit.temperature(2:end), 'LineWidth', 1.5, 'DisplayName', 'coolant')
         temp_limit = regenTlimit(inputs, index);
         yline(temp_limit, 'k--', sprintf('%s limit %.0f K', circuit.material, temp_limit), 'HandleVisibility', 'off');
+        if isfield(regen, 'coking_checked') && regen.coking_checked && isfinite(regen.coking_limit_K)
+            yline(regen.coking_limit_K, 'r:', sprintf('CH4 coking limit %.0f K', regen.coking_limit_K), 'LineWidth', 1.2, 'HandleVisibility', 'off');
+            if isfield(circuit, 'coking') && any(circuit.coking)
+                plot(mm_per_m*circuit.axial_position(circuit.coking), circuit.coolant_side_wall_temp(circuit.coking), 'r.', 'MarkerSize', 10, 'DisplayName', 'CH4 coking risk');
+            end
+        end
         markSpike(circuit, engine, mm_per_m)
         y_limits = ylim; ylim([y_limits(1), max(y_limits(2), 1.1*temp_limit)]);
         xlabel('x from injector [mm]'); ylabel('T [K]'); legend('Location', 'best')
@@ -192,6 +198,11 @@ else
         subplot(2, circuit_count, circuit_count + index); hold on; grid on
         yyaxis left; plot(mm_per_m*circuit.axial_position, circuit.heat_flux/1e6, 'LineWidth', 1.5); ylabel('q [MW/m^2]')
         yyaxis right; plot(mm_per_m*circuit.axial_position, circuit.pressure_kPa(2:end)/1e3, 'LineWidth', 1.5); ylabel('coolant P [MPa]')
+        if isfield(regen, 'required_outlet_pressure_kPa') && isfinite(regen.required_outlet_pressure_kPa)
+            req_MPa = regen.required_outlet_pressure_kPa/1e3;
+            yline(req_MPa, 'r--', sprintf('min P_{out} (%s) %.2f MPa', regen.outlet_pressure_target, req_MPa), 'LineWidth', 1.2);
+            p_limits = ylim; ylim([min(p_limits(1), 0.9*req_MPa), max(p_limits(2), 1.1*req_MPa)]);
+        end
         xlabel('x from injector [mm]')
     end
     savefig(fig, output_folder, '4_regen');
