@@ -14,22 +14,36 @@ The starting point was the transient heat-transfer approach in T. Gurshin's MS t
 
 ![Predicted vs measured heat flux for both engines](docs/validation_parity.png)
 
-| Data | Mean error before the two corrections | Mean error now |
+| Data | Mean error without the corrections | Mean error now |
 |---|---|---|
-| UAH 76.8 mm, 6 flow rates x 7 stations, thesis values | -46% | +11% |
-| Same UAH tests, conference-paper values | -32% | +39% |
-| Purdue 1.6 in, 7 tests, calorimeter average | -65% | -42% |
+| UAH 76.8 mm, 6 flow rates x 7 stations, thesis values | -46% | +1% |
+| Same UAH tests, conference-paper values | -32% | +27% |
+| Purdue 1.6 in, 7 tests, calorimeter average | -65% | -46% |
 
-The first version of the model read low on both engines. Two causes were found and corrected, neither with a fitted constant:
+The first version of the model read low on both engines. Three corrections were added, none with a fitted constant:
 
 - **Lost mass flow** (`conserve_axial_mass_flow`): between waves the pressure fell so far that sonic flow could carry only part of the propellant flow out of the chamber.
 - **Laminar boundary layer** (`channel_turbulence`): the layer behind each wave was treated as laminar for most of the cycle, although the annulus itself is a turbulent duct.
+- **Gas that never cooled** (`include_wall_heat_loss`): the heat the walls take now leaves the gas, 12-15% of the fuel's heat in the UAH tests. This lowers heat flux, chamber pressure and thrust.
 
 What is still wrong:
 
+- The small UAH average partly hides opposite errors: -21% at the lowest flow and +22% at the highest. The mean absolute error is 14%.
 - The two published versions of the UAH data differ by about 20%. The corrections bring the model closer to the thesis values but overshoot the conference-paper values.
-- Heat flux grows too fast with flow rate: mass flux to the power 0.74, against 0.37 measured at UAH.
-- The Purdue engine is still under-predicted by about 40%. The reason is not known.
+- Heat flux grows too fast with flow rate: mass flux to the power 0.75, against 0.37 measured at UAH.
+- The Purdue engine is still under-predicted by almost half. The reason is not known.
+
+### Does incomplete burning explain it?
+
+The measured UAH chamber pressures are 15-29% below the model. One explanation is propellant that never burns. `burned_fraction = 'from_pressure'` tests this by finding the burned fraction that gives the measured pressure:
+
+| Mass flux [kg/m²s] | Burned fraction needed | Heat flux with it [MW/m²] | Measured [MW/m²] |
+|---|---|---|---|
+| 104 | 0.29 | 0.5 | 8.4 |
+| 201 | 0.43 | 2.6 | 10.2 |
+| 314 | 0.55 | 5.9 | 12.5 |
+
+The heat flux falls far below the measurement, so incomplete burning cannot account for most of the pressure gap. This assumes choked flow at the annulus exit and uniformly mixed gas. The default stays at complete burning.
 
 ![Heat flux along the UAH chamber at six flow rates](docs/validation_uah.png)
 
@@ -37,12 +51,13 @@ Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 2024001505
 
 ## What it models
 
-**Engine sizing and the wave cycle** (`rdeSizing`, `rdeDetonation`)
+**Engine sizing and the wave cycle** (`rdeSizing`, `rdeEngineState`, `rdeDetonation`)
 - Annulus geometry and the mean chamber pressure from choked annulus flow.
 - The Chapman-Jouguet (CJ) detonation state and the von Neumann spike, from equilibrium tables (Cantera).
 - Wave speed and frequency.
 - The pressure cycle behind each wave and the fill pressure.
 - Fill height, with Bykovskii design-rule checks.
+- Heat lost to the walls and incomplete burning, both taken out of the gas energy (`rdeCooledGas`).
 
 **Injector** (`rdeInjector`, `rdeInjectorFace`)
 - Discrete gaseous orifices: isentropic entry, then Fanno friction flow (Colebrook).
@@ -104,7 +119,7 @@ Every input, with its units and notes, is in `rdeInputs.m`.
 Other scripts:
 - `run_calibration`: fits the heat-transfer multiplier to thermocouple data. Until you supply your own, it checks itself on synthetic data.
 - `run_uncertainty`: runs the sensitivity study.
-- `run_validation`: compares the model with the published hot-fire data (about 1 minute).
+- `run_validation`: compares the model with the published hot-fire data (about 2 minutes).
 
 To run the automated checks from the repository folder: `runtests('tests')`.
 
@@ -122,6 +137,6 @@ python gen_tables.py
 ## Limitations
 
 - **Wave cycle:** the pressure decay behind each wave and the injector recovery are reduced-order models. Tune `pressure_decay_time_fraction` to measured chamber pressure.
-- **Heat-transfer level:** errors of about 40% against hot-fire data are possible (see above). Calibrate `gas_heat_transfer_coeff_multiplier` against thermocouple data before trusting absolute temperatures.
+- **Heat-transfer level:** errors of up to about 50% against hot-fire data are possible (see above). Calibrate `gas_heat_transfer_coeff_multiplier` against thermocouple data before trusting absolute temperatures.
 - **Regen and water cooling:** these modes are steady state. Only the heat-sink mode is transient.
 - **Material data:** properties in `wallMaterial.m` are approximate handbook curves.
