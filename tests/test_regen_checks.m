@@ -11,7 +11,7 @@ test.TestData.base = regenResult();
 end
 
 function regen = regenResult(varargin)
-results = runRDE(rdeInputs('preset', 'example-regen', 'conduction_model', '1D', 'coupling_iterations', 1, ...
+results = runRDE(rdeInputs('preset', 'example-regen', 'conduction_model', '1D', 'coupling_iterations', 1, 'coolant_mass_flow_kgs', 'fuel', ...
     'verbose', false, 'make_plots', false, 'save_results', false, varargin{:}));
 regen = results.regen;
 end
