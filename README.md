@@ -33,26 +33,33 @@ What is still wrong:
 - Heat flux grows too fast with flow rate: mass flux to the power 0.75, against 0.37 measured at UAH.
 - The Purdue engine is still under-predicted by almost half. The reason is not known.
 
-### Does incomplete burning explain it?
+### Chamber pressure and the sonic-exit check
 
-The measured UAH chamber pressures are 13-29% below the model. One explanation is propellant that never burns. `burned_fraction = 'from_pressure'` tests this by finding the burned fraction that gives the measured pressure:
+The chamber pressure comes from choked flow at the annulus exit, so each run checks that the exit really can choke against the ambient pressure. If it cannot, the ambient pressure sets the chamber pressure instead. Six uncooled Purdue tests, untuned:
 
-| Mass flux [kg/m²s] | Burned fraction needed | Heat flux with it [MW/m²] | Measured [MW/m²] |
+| Test | Exit margin (1 or more = sonic) | Model [psia] | Measured [psia] |
 |---|---|---|---|
-| 104 | 0.29 | 0.5 | 8.4 |
-| 201 | 0.43 | 2.6 | 10.2 |
-| 314 | 0.55 | 5.9 | 12.5 |
+| 19 | 0.82 | 21 | 20 |
+| 20 | 0.80 | 21 | 19 |
+| 21 | 0.78 | 21 | 19 |
+| 48 | 1.57 | 40 | 43 |
+| 49 | 2.20 | 56 | 61 |
+| 50 | 3.15 | 80 | 95 |
 
-The heat flux falls far below the measurement, so incomplete burning cannot account for most of the pressure gap. This assumes choked flow at the annulus exit and uniformly mixed gas. The default stays at complete burning.
+The mean absolute error is 10%. In the three tests that are not sonic, the pressure is close to ambient, so they mostly test the check itself.
+
+For UAH, the model is 24% above the published pressures, or 11% below them if those are gauge values. Gauge is more likely (open-air tests, gauge transducers, and about 40 kPa shown before ignition), but the thesis does not say.
+
+> **Correction:** an earlier version of this page read the UAH pressures as absolute and concluded that only 29-55% of the propellant would have to burn to match them. That conclusion was wrong and has been removed.
 
 ![Heat flux along the UAH chamber at six flow rates](docs/validation_uah.png)
 
-Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 20240015056 (UAH, values read from the figures); J. Smallwood, PhD dissertation, Purdue University, 2024, Table 5.2.
+Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 20240015056 (UAH, values read from the figures); J. Smallwood, PhD dissertation, Purdue University, 2024, Tables 4.1, 5.1 and 5.2.
 
 ## What it models
 
 **Engine sizing and the wave cycle** (`rdeSizing`, `rdeEngineState`, `rdeDetonation`)
-- Annulus geometry and the mean chamber pressure from choked annulus flow.
+- Annulus geometry and the mean chamber pressure from choked annulus flow, with a check that the exit is sonic.
 - The Chapman-Jouguet (CJ) detonation state and the von Neumann spike, from equilibrium tables (Cantera).
 - Wave speed and frequency.
 - The pressure cycle behind each wave and the fill pressure.
@@ -83,10 +90,12 @@ Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 2024001505
   - Single-pass or hairpin flow paths.
   - A cooled center body and spike.
   - Spike transpiration or film cooling.
+  - Boiling (`rdeBoiling`): subcooled boiling, vapor build-up, and the burnout margin (critical heat flux / heat flux, Hall & Mudawar 2000). Below a margin of 1 a vapor film insulates the wall: the wall temperature is solved again with film boiling and the design is marked as failed.
 - `regen`: steady-state regenerative cooling with the fuel or water, coupled to the injection temperature (`rdeRegen`).
   - Methane coking: flags every station where the coolant-side wall is hotter than `methane_coking_temp_limit_K` (700 K by default).
   - Coolant choking: stops the run if the coolant passes Mach 0.9 in the channels or feed tube.
   - Outlet pressure: flags coolant that leaves below the fuel-manifold pressure.
+  - Boiling: water gets the same burnout checks as the jacket. Methane or hydrogen that could boil is flagged but not modeled.
 
 **Structure** (`rdeThermalStress`)
 - Lamé hoop stress, plus thermal stress (von Mises).
@@ -142,5 +151,7 @@ python gen_tables.py
 - **Wave cycle:** the pressure decay behind each wave and the injector recovery are reduced-order models. Tune `pressure_decay_time_fraction` to measured chamber pressure.
 - **Heat-transfer level:** errors of up to about 50% against hot-fire data are possible (see above). Calibrate `gas_heat_transfer_coeff_multiplier` against thermocouple data before trusting absolute temperatures.
 - **Regen and water cooling:** these modes are steady state. Only the heat-sink mode is transient.
-- **Regen presets:** as sized, they exceed the wall temperature limit and the methane coking limit. The solver stops at about 1100 K wall temperature, so the real overshoot may be larger.
+- **Cooling presets:** `example-water-film` and `example-regen` are sized to pass their coolant checks at the predicted heat flux. With 1.5 times that heat flux, the water design keeps its burnout margin above 1.5 but its liner slightly passes yield, and the methane design cokes. `example-regen` sends 5.4 times the fuel flow through the channels and dumps the excess, because the fuel flow alone cannot absorb the heat. It cools the outer wall only. `example-regen-film` and `RL10-class` still fail.
+- **Injector face:** it is uncooled and passes 1000 K after roughly 0.3-0.5 s, even with cooled walls.
+- **Burnout margin:** the critical heat flux formula scatters by about 28% and was fitted to uniformly heated tubes, not channels heated from one side.
 - **Material data:** properties in `wallMaterial.m` are approximate handbook curves.
