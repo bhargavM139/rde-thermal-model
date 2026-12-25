@@ -21,8 +21,12 @@
 % Each engine is also run with channel_turbulence, conserve_axial_mass_flow and
 % include_wall_heat_loss off, to show what those corrections do. None contains a constant fitted to this data.
 %
-% Last, the UAH tests are repeated with the burned fraction worked out from the measured chamber
-% pressure, to test whether incomplete burning can explain both the pressure and the heat flux.
+% Last, chamber pressures. The model assumes everything burns and the exit is sonic.
+%   Purdue: capillary-tube (CTAP) pressures of the uncooled version, labeled psia (Tables 4.1 and 5.1,
+%           validation\purdue_pressure.csv).
+%   UAH:    the thesis does not say whether Fig. 6.9 is gauge or absolute. Its transducers are gauge, the
+%           tests were in open air, and the trace reads ~40 kPa BEFORE ignition, which cannot be
+%           absolute. So it is most likely gauge; both readings are printed.
 
 clearvars; close all; clc
 this_folder = fileparts(mfilename('fullpath'));
@@ -38,7 +42,7 @@ positions = linspace(0, 0.0768, 60)';               % [m] from the injector
 fig = figure('Name', 'Validation', 'Color', 'w', 'Position', [60 60 1250 720]);
 layout = tiledlayout(fig, 2, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
 data.model_MWm2 = nan(height(data), 1); data.model_low_MWm2 = data.model_MWm2; data.model_high_MWm2 = data.model_MWm2; data.model_before_MWm2 = data.model_MWm2;
-[model_pressure_kPa, burned_fraction, heat_flux_from_pressure_MWm2, wall_loss_percent] = deal(zeros(numel(mass_fluxes), 1));
+[model_pressure_kPa, port_pressure_kPa, exit_margin, wall_loss_percent] = deal(zeros(numel(mass_fluxes), 1));
 for test = 1:numel(mass_fluxes)
     rows = data.mass_flux_kgm2s == mass_fluxes(test);
     x = data.x_over_L(rows); measured = data.heat_flux_MWm2(rows);
@@ -65,11 +69,8 @@ for test = 1:numel(mass_fluxes)
     data.model_MWm2(rows) = interp1(x_model, nominal, x); data.model_before_MWm2(rows) = interp1(x_model, nominal_before, x);
     data.model_low_MWm2(rows) = interp1(x_model, low, x); data.model_high_MWm2(rows) = interp1(x_model, high, x);
 
-    % burned fraction that gives the measured pressure, and the heat flux that goes with it
-    nominal_inputs.burned_fraction = 'from_pressure'; nominal_inputs.measured_chamber_pressure_kPa = mean(data.chamber_pressure_kPa(rows));
-    engine = rdeEngineState(nominal_inputs, inputs.fuel_injection_temp_K);
-    wave = rdeWaveHeatFlux(nominal_inputs, engine, positions, 600);
-    burned_fraction(test) = engine.gas_energy.burned_fraction; heat_flux_from_pressure_MWm2(test) = mean(interp1(x_model, wave.avg_heat_flux(:)/1e6, x));
+    wave = rdeWaveHeatFlux(nominal_inputs, nominal_engine, 0.10*0.0768, 600); port_pressure_kPa(test) = wave.avg_pressure/1e3;      % static pressure at the UAH port
+    exit_margin(test) = nominal_engine.exit_check.choking_margin;
 
     nexttile; hold on; grid on; box on
     fill([x_model; flipud(x_model)], [low; flipud(high)], [0.12 0.47 0.71], 'FaceAlpha', 0.18, 'EdgeColor', 'none', 'DisplayName', 'model, wave count and wall temperature unknown')
@@ -136,14 +137,27 @@ fprintf('  UAH, conference values  %14.0f%% %19.0f%%\n', mean(100*(data.model_be
 fprintf('  Purdue, tests 52-58     %14.0f%% %19.0f%%\n', mean(100*(purdue.model_before_MWm2./purdue.heat_flux_MWm2 - 1)), mean(100*(purdue.model_MWm2./purdue.heat_flux_MWm2 - 1)));
 writetable(purdue, fullfile(this_folder, 'results', 'validation_purdue.csv'));
 
-measured_heat_flux_MWm2 = arrayfun(@(flux) mean(data.heat_flux_MWm2(data.mass_flux_kgm2s == flux)), mass_fluxes);
-measured_pressure_kPa = arrayfun(@(flux) mean(data.chamber_pressure_kPa(data.mass_flux_kgm2s == flux)), mass_fluxes);
-fprintf('\nCan incomplete burning explain the low UAH chamber pressure? (burned fraction set from pressure)\n');
-fprintf('%9s %17s %18s %21s %15s\n', 'kg/m2s', 'wall loss, % heat', 'burned fraction', 'heat flux with it', 'measured');
-fprintf('%9.0f %17.1f %18.2f %21.1f %15.1f\n', [mass_fluxes, wall_loss_percent, burned_fraction, heat_flux_from_pressure_MWm2, measured_heat_flux_MWm2]');
-fprintf('No if the heat flux with it is far below the measured one: most of the pressure shortfall then has another cause.\n');
-writetable(table(mass_fluxes, measured_pressure_kPa, model_pressure_kPa, wall_loss_percent, burned_fraction, heat_flux_from_pressure_MWm2, measured_heat_flux_MWm2), ...
-    fullfile(this_folder, 'results', 'validation_burned_fraction.csv'));
+% ---------------- chamber pressure and the sonic-exit check
+published_kPa = arrayfun(@(flux) mean(data.chamber_pressure_kPa(data.mass_flux_kgm2s == flux)), mass_fluxes); if_gauge_kPa = published_kPa + 101.325;
+fprintf('\nUAH chamber pressure [kPa]\n%9s %12s %12s %12s %14s %14s\n', 'kg/m2s', 'exit margin', 'model total', 'model port', 'published', 'if gauge, abs');
+fprintf('%9.0f %12.2f %12.0f %12.0f %14.0f %14.0f\n', [mass_fluxes, exit_margin, model_pressure_kPa, port_pressure_kPa, published_kPa, if_gauge_kPa]');
+fprintf('  exit margin: 1 or more = sonic against 101 kPa. Mean error of the model total: %+.0f%% as published, %+.0f%% if gauge\n', ...
+    100*mean(model_pressure_kPa./published_kPa - 1), 100*mean(model_pressure_kPa./if_gauge_kPa - 1));
+writetable(table(mass_fluxes, exit_margin, model_pressure_kPa, port_pressure_kPa, published_kPa, if_gauge_kPa, wall_loss_percent), fullfile(this_folder, 'results', 'validation_pressure_uah.csv'));
+
+pressures = readtable(fullfile(this_folder, 'validation', 'purdue_pressure.csv'));
+[pressures.exit_margin, pressures.model_total_psia, pressures.model_port_psia] = deal(nan(height(pressures), 1));
+for test = 1:height(pressures)
+    inputs = rdeInputs('outer_diameter_mm', 1.6*25.4, 'annulus_gap_mm', 0.14*25.4, 'chamber_length_mm', 25.4, 'number_of_waves', 1, ...
+        'ox_fuel_ratio', pressures.ox_fuel_ratio(test), 'total_mass_flow_kgs', pressures.mass_flow_lbms(test)*0.45359237);
+    engine = rdeEngineState(inputs, inputs.fuel_injection_temp_K);
+    wave = rdeWaveHeatFlux(inputs, engine, pressures.ctap_position_in(test)*0.0254, 600);
+    pressures.exit_margin(test) = engine.exit_check.choking_margin; pressures.model_total_psia(test) = engine.chamber_pressure/6894.757; pressures.model_port_psia(test) = wave.avg_pressure/6894.757;
+end
+fprintf('\nPurdue chamber pressure [psia]\n%9s %12s %12s %12s %14s\n', 'test', 'exit margin', 'model total', 'model port', 'measured');
+fprintf('%9.0f %12.2f %12.0f %12.0f %14.0f\n', [pressures.test, pressures.exit_margin, pressures.model_total_psia, pressures.model_port_psia, pressures.ctap_psia]');
+fprintf('  Mean error of the model total: %+.0f%%, mean |error| %.0f%%\n', 100*mean(pressures.model_total_psia./pressures.ctap_psia - 1), 100*mean(abs(pressures.model_total_psia./pressures.ctap_psia - 1)));
+writetable(pressures, fullfile(this_folder, 'results', 'validation_pressure_purdue.csv'));
 
 function inputs = setSwitches(inputs, state)
 inputs.channel_turbulence = state; inputs.conserve_axial_mass_flow = state; inputs.include_wall_heat_loss = state;
