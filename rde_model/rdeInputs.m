@@ -101,7 +101,7 @@ inputs.heat_loss_wall_temp_K = 600;          % wall temperature used for that he
 inputs.burned_fraction = 1.0;        % share of the propellant's heat released, 0-1; lowers gas temperature AND pressure.
                                     %  'from_pressure': worked out from measured_chamber_pressure_kPa. That lumps in
                                     %  every other pressure loss, so it reads low (see rdeEngineState)
-inputs.measured_chamber_pressure_kPa = [];   % measured mean chamber pressure, for burned_fraction = 'from_pressure'
+inputs.measured_chamber_pressure_kPa = [];   % measured mean chamber pressure, ABSOLUTE, for burned_fraction = 'from_pressure'
 inputs.gas_emissivity = 0.07;        % gray-gas emissivity of the burned gas across the annulus at the chamber
                                     %  pressure (H2O + CO2, path ~1.8 x gap; Hottel-chart estimate, PLACEHOLDER)
 inputs.channel_turbulence = true;            % true: heat transfer between waves is at least turbulent duct flow in the
@@ -284,24 +284,25 @@ switch upper(strrep(preset, ' ', ''))
         inputs.inner.channel_height_mm = 0.8;
         inputs.inner.rib_width_mm = 0.8;
     case 'EXAMPLE-REGEN'
-        % The example engine with its own gaseous methane cooling the outer wall
-        % before injection. Gaseous fuel has little heat capacity, so expect the
-        % liner to run hot: use a high-temperature liner (GRCop-84) or raise
-        % coolant_mass_flow_kgs above the fuel flow (the extra is dumped overboard).
+        % The example engine with gaseous methane cooling the outer wall before injection.
+        % The fuel flow alone (0.11 kg/s) CANNOT do it: the wall needs ~3 MJ per kg of fuel, and methane
+        % from 290 K takes up only ~1.2 MJ/kg by its 700 K coking limit. So 0.60 kg/s goes through the
+        % channels and the excess is dumped overboard (dump cooling). Passes the wall, coking,
+        % choking and outlet-pressure checks at the predicted heat flux, but NOT with 1.5x of it.
         inputs.cooling = 'regen';
         inputs.regen_walls = 'outer';
         inputs.coolant = 'fuel';
-        inputs.coolant_mass_flow_kgs = 'fuel';
+        inputs.coolant_mass_flow_kgs = 0.60;
         inputs.coolant_inlet_temp_K = 290;         % gaseous CH4 at room temperature
-        inputs.coolant_inlet_pressure_MPa = 6;           % regulated supply pressure
+        inputs.coolant_inlet_pressure_MPa = 10;          % regulated supply pressure
         inputs.coolant_inlet = 'injector';  % coldest methane meets the hottest spot (fill height)
         inputs.fuel_injection_temp_K = 'coolant';   % heated methane is what gets injected
         inputs.wall_material_chamber = 'GRCop-84';   % outer liner
         inputs.regen_wall_temp_limit_K = 'material';   % GRCop-84: 1000 K
         inputs.wall_thickness_mm = 0.7;         % liner between gas and channels
-        inputs.outer.number_of_channels = 400;   % as many narrow channels as fit (min_channel_width_mm)
-        inputs.outer.channel_height_mm = 2.0;
-        inputs.outer.rib_width_mm = 0.6;
+        inputs.outer.number_of_channels = 300;   % as many narrow channels as fit (min_channel_width_mm)
+        inputs.outer.channel_height_mm = 0.7;      % shallow = fast methane
+        inputs.outer.rib_width_mm = 0.4;
         inputs.inner.number_of_channels = 400;
         inputs.inner.channel_height_mm = 2.0;
         inputs.inner.rib_width_mm = 0.6;
@@ -315,13 +316,20 @@ switch upper(strrep(preset, ' ', ''))
         inputs.jacket.walls = 'outer+center';
         inputs.jacket.outer_path = 'hairpin';
         inputs.jacket.type = 'channels';
+        % Sized so every water-cooled wall passes: burnout margin above the 1.5 limit, also with 1.5x
+        % the predicted heat flux (gas_heat_transfer_coeff_multiplier = 1.5), no vapor build-up.
+        inputs.jacket.material = 'GRCop-84';        % C110 is too soft for this heat flux (thermal stress)
+        inputs.jacket.wall_thickness_mm = 1.0;
+        inputs.jacket.inlet_pressure_MPa = 5;       % raises the boiling point to ~537 K and the critical heat flux
+        inputs.jacket.inlet_edge = 'rounded';
         inputs.jacket.number_of_channels = 60;
-        inputs.jacket.channel_height_mm = 2.0;
-        inputs.jacket.rib_width_mm = 1.5;
-        inputs.jacket.wall_thickness_mm = 2.0;
-        inputs.jacket.outer_mass_flow_kgs = 1.8;
-        inputs.jacket.inner_mass_flow_kgs = 0.6;      % center body + spike, before the film bleed
-        inputs.jacket.center_flow_area_mm2 = 40;    % shaped insert (a constant narrow gap can choke near the spike tip)
+        inputs.jacket.channel_height_mm = 0.6;      % shallow = fast water = more burnout margin
+        inputs.jacket.rib_width_mm = 0.8;
+        inputs.jacket.outer_mass_flow_kgs = 1.5;
+        inputs.jacket.inner_mass_flow_kgs = 0.9;
+        inputs.jacket.center_wall_thickness_mm = 1.0;
+        inputs.jacket.center_flow_area_mm2 = 40;
+        inputs.jacket.feed_tube_inner_diameter_mm = 12;
         inputs.film.enable = true;
         inputs.film.mass_flow_kgs = 0.005;           % film adds margin on top of the internal water cooling
     case 'EXAMPLE-REGEN-FILM'
