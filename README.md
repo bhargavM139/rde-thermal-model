@@ -30,7 +30,18 @@ What is still wrong:
 
 - The small UAH average partly hides opposite errors: -21% at the lowest flow and +22% at the highest. The mean absolute error is 14%.
 - The two published versions of the UAH data differ by about 20%. The corrections bring the model closer to the thesis values but overshoot the conference-paper values.
-- Heat flux grows too fast with flow rate: mass flux to the power 0.75, against 0.37 measured at UAH.
+- Heat flux grows too fast with flow rate at UAH: mass flux to the power 0.75, against 0.37 measured. At Purdue the growth is right (0.63 against 0.61 measured), but the level is too low.
+- The turbulent-duct formula was checked as the cause of the UAH trend, and it is not. It sets the heat transfer for about 80-85% of each wave cycle there, but switching it for other textbook versions barely changes the trend:
+
+| Duct formula | UAH mean error | UAH mean absolute error | UAH growth power | Purdue mean error |
+|---|---|---|---|---|
+| Current: 0.023 Re^-0.2, reference-temperature properties | +1% | 14% | 0.75 | -46% |
+| Same, bulk-gas properties | -16% | 17% | 0.72 | -53% |
+| Gnielinski, reference-temperature properties | -7% | 13% | 0.72 | -49% |
+| Gnielinski, bulk-gas properties | -21% | 21% | 0.70 | -55% |
+| No duct formula | -30% | 30% | 0.67 | -63% |
+
+  The choice does move the level by up to about 20%, so the near-zero UAH average should not be read as accuracy. The current version was kept, because picking the best-looking row would be tuning.
 - The Purdue engine is still under-predicted by almost half. The reason is not known.
 
 ### Chamber pressure and the sonic-exit check
