@@ -13,8 +13,8 @@ function engine = rdeEngineState(inputs, fuel_temp)
 %    The missing share lowers the gas enthalpy everywhere:  drop = (1 - burned_fraction)*heat_of_combustion.
 %    The gas is treated as one uniform mixture (unburned pockets are not resolved) and the CJ
 %    wave itself is unchanged; wave speed is set by wave_speed_fraction.
-%    'from_pressure' solves for the fraction that gives inputs.measured_chamber_pressure_kPa after the
-%    wall loss. It then also absorbs every other pressure loss (and gauge error), so read it as
+%    'from_pressure' solves for the fraction that gives inputs.measured_chamber_pressure_kPa (ABSOLUTE, not
+%    gauge) after the wall loss, for a sonic exit. It then also absorbs every other pressure loss (and gauge error), so read it as
 %    an APPARENT burned fraction, usually well below the real one.
 %
 % engine.gas_energy: wall_loss_positions [m], wall_loss_per_mass [J/kg], wall_loss_fraction (of the heat

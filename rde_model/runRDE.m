@@ -437,6 +437,9 @@ fprintf('Annulus: OD %.2f mm, gap %.2f mm, ID %.2f mm, area %.3f in^2, length %.
     2e3*engine.annulus_outer_radius, 1e3*engine.annulus_gap, 2e3*engine.annulus_inner_radius, engine.annulus_area/0.0254^2, 1e3*engine.chamber_length);
 fprintf('Pressures: chamber (choked-annulus) %.2f bar (%.1f psia), fill %.2f bar, peak %.1f bar, CJ %.1f bar\n', ...
     engine.chamber_pressure/1e5, engine.chamber_pressure/6894.757, engine.fill_pressure/1e5, engine.peak_pressure/1e5, engine.detonation.pressure/1e5);
+check = engine.exit_check;
+if check.choked, fprintf('Exit check: sonic (chamber pressure is %.1fx what it takes to choke against %.0f kPa ambient)\n', check.choking_margin, inputs.ambient_pressure_kPa);
+else, fprintf('Exit check: ** NOT SONIC **, annulus exit Mach %.2f: chamber pressure is set by the ambient pressure. Nozzle heating and thrust below still assume a sonic exit: do not use them\n', check.annulus_exit_mach); end
 fprintf('Detonation: D_CJ %.0f m/s, wave %.0f m/s, T_CJ %.0f K, M_CJ %.2f, %d wave(s), %.0f Hz\n', ...
     engine.detonation.detonation_speed, engine.wave_speed, engine.detonation.temperature, engine.detonation.detonation_speed/engine.detonation.fresh_sound_speed, engine.number_of_waves, engine.wave_frequency);
 fprintf('Fill height %.1f mm | cell size %.2f mm | critical fill height %.1f mm\n', 1e3*engine.fill_height, 1e3*engine.cell_size, 1e3*engine.critical_fill_height);

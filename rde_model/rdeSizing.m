@@ -9,6 +9,8 @@ function engine = rdeSizing(inputs, fuel_temp, gas_energy)
 %  1) Annulus from D_outer and gap:  annulus_area = pi*(Ro^2 - Ri^2)
 %  2) Mean chamber pressure p0 from choked annulus flow (the annulus is the
 %     throat):  p0 = mdot*c*(p0)/annulus_area
+%     Then the check that it really is choked (exitCheck): if the exit cannot reach Mach 1 against
+%     inputs.ambient_pressure_kPa, the exit runs at ambient pressure and p0 is higher
 %  3) Fill pressure fill_pressure from the wave cycle: behind each wave the pressure
 %     decays exponentially from the CJ peak to fill_pressure; its time-average equals p0
 %        p0/fill_pressure = 1 + (Pi_pk - 1)*(pressure_decay_time/T)*(1 - exp(-T/pressure_decay_time)),  Pi_pk = p_pk/fill_pressure
@@ -60,6 +62,8 @@ for iteration = 1:30
     if abs(new_chamber_pressure - chamber_pressure) < 1e-6*chamber_pressure, chamber_pressure = new_chamber_pressure; break; end
     chamber_pressure = new_chamber_pressure;
 end
+gammas = cea('gammas');
+[chamber_pressure, engine.exit_check] = exitCheck(inputs, engine, chamber_pressure, inputs.characteristic_velocity_efficiency*characteristic_velocity, gammas(2));
 engine.chamber_pressure = chamber_pressure; engine.characteristic_velocity = characteristic_velocity;
 if total_enthalpy_drop > 0                                 % gas entering the nozzle: cooler, slower, denser
     scales = struct('t', cooled.temperature/flame_temps(1), 'mw', cooled.molecular_weight, 'cpfr', cooled.frozen_heat_capacity, 'visc', cooled.viscosity, ...
@@ -122,6 +126,28 @@ engine.design_rule_checks = struct( ...
     'diameter_ok',     2*engine.annulus_outer_radius >= engine.min_diameter, ...
     'length_ok',       engine.chamber_length >= engine.min_chamber_length, ...
     'spacing_ok',      engine.wave_spacing >= 7*engine.fill_height);
+end
+
+function [chamber_pressure, check] = exitCheck(inputs, engine, choked_pressure, cstar, gamma)
+% Is the annulus exit sonic? Time-averaged, 1-D, isentropic from p0.
+%   aerospike: the annulus exit faces the ambient air, so it chokes when p0*(p/p0 at M = 1) >= p_ambient
+%   cone: the diverging nozzle recovers pressure, so the limit is the subsonic exit Mach of its area ratio
+% check.choked, .sonic_pressure (static pressure at a sonic annulus exit) [Pa], .choking_margin (p0 / lowest p0
+% that chokes; Inf in vacuum), .annulus_exit_mach
+pressure_ratio = @(mach) (1 + (gamma - 1)/2*mach.^2).^(-gamma/(gamma - 1));
+area_ratio = @(mach) (1./mach).*((2/(gamma + 1))*(1 + (gamma - 1)/2*mach.^2)).^((gamma + 1)/(2*(gamma - 1)));
+exit_area_ratio = 1; if strcmpi(inputs.nozzle_type, 'cone'), exit_area_ratio = inputs.exit_area_ratio; end
+subsonic_mach = 1; if exit_area_ratio > 1 + 1e-9, subsonic_mach = fzero(@(mach) area_ratio(mach) - exit_area_ratio, [1e-4, 1 - 1e-9]); end
+ambient = inputs.ambient_pressure_kPa*1e3;
+check.sonic_pressure = choked_pressure*pressure_ratio(1);
+check.choking_margin = choked_pressure*pressure_ratio(subsonic_mach)/ambient;
+check.choked = check.choking_margin >= 1; check.annulus_exit_mach = 1; chamber_pressure = choked_pressure;
+if check.choked, return; end
+% not choked: the exit sits at ambient pressure and passes the flow at M < 1.  mdot = p0*A/(cstar*area_ratio(M))
+exit_mach = fzero(@(mach) ambient/pressure_ratio(mach)*engine.annulus_area*exit_area_ratio/(cstar*area_ratio(mach)) - engine.mass_flow, [1e-4, 1]);
+chamber_pressure = ambient/pressure_ratio(exit_mach);
+annulus_area_ratio = engine.annulus_area*chamber_pressure/(cstar*engine.mass_flow);
+check.annulus_exit_mach = 1; if annulus_area_ratio > 1 + 1e-9, check.annulus_exit_mach = fzero(@(mach) area_ratio(mach) - annulus_area_ratio, [1e-4, 1 - 1e-9]); end
 end
 
 function [mixture_temp, mixture_cp, mixture_viscosity] = freshMixture(fuel, ox_fuel_ratio, fuel_temp, ox_temp)
