@@ -520,11 +520,14 @@ elseif isfield(results, 'jacket')
         strrep(jacket_inputs.type, '_', ' '), jacket_inputs.wall_thickness_mm, jacket_result.material, jacket_inputs.inlet_temp_K, jacket_inputs.inlet_pressure_MPa, strrep(jacket_inputs.inlet, '_', ' '));
     for index = 1:numel(jacket_result.summary)
         summary = jacket_result.summary(index); circuit = jacket_result.circuit_results(index);
-        if summary.failed, flag_text = '  ** COOLING FAILS (wall overheats or water loses pressure) **'; else, flag_text = ''; end
+        if summary.film_boiling, flag_text = '  ** COOLING FAILS: VAPOR FILM (burnout) **';
+        elseif summary.failed, flag_text = '  ** COOLING FAILS (wall overheats or water loses pressure) **'; else, flag_text = ''; end
         fprintf('  %s wall, %.2f kg/s: max gas-side wall %.0f K, water out %.1f K, dP %.3f MPa, max speed %.1f m/s, heat %.0f kW%s\n', ...
             summary.name, circuit.mass_flow, summary.max_gas_side_wall_temp, summary.outlet_temp, summary.pressure_drop_kPa/1e3, summary.max_velocity, summary.heat_rate/1e3, flag_text);
         printPath(circuit, 'water', results);
-        if summary.boils
+        if summary.film_boiling
+            boiling_text = sprintf('** VAPOR FILM over %d of %d stations: heat flux passes the critical heat flux, the film insulates the wall and it overheats; raise flow or pressure **', nnz(circuit.film_boiling), numel(circuit.film_boiling));
+        elseif summary.boils
             boiling_text = sprintf('water-side wall %.0f K > boiling point %.0f K: subcooled BOILING from x = %.1f mm', ...
                 summary.max_coolant_side_wall_temp, min(circuit.boiling_temp), 1e3*summary.boiling_start_position);
         elseif summary.max_coolant_side_wall_temp > min(circuit.boiling_temp)
@@ -535,7 +538,7 @@ elseif isfield(results, 'jacket')
         end
         fprintf('    %s\n', boiling_text);
         fprintf('    burnout (CHF) margin: minimum %.2f at x = %.1f mm %s\n', summary.min_burnout_margin, 1e3*summary.min_burnout_margin_position, ...
-            ifelse2(summary.min_burnout_margin < 1.5, '(LOW: aim for > 1.5-2)', '(OK)'));
+            ifelse2(summary.min_burnout_margin < 1, '** BURNOUT **', ifelse2(summary.min_burnout_margin < inputs.burnout_margin_limit, sprintf('(LOW: below the %.1f limit)', inputs.burnout_margin_limit), '(OK)')));
         fprintf('    liner thermal stress %.0f MPa vs yield %.0f MPa\n', summary.max_thermal_stress/1e6, summary.yield_strength/1e6);
         fprintf('    cavitation number: passage entrance %.2f (%s edge), lowest in passage %.2f at x = %.1f mm  %s\n', ...
             summary.entrance_cavitation_number, jacket_inputs.inlet_edge, summary.min_cavitation_number, 1e3*summary.min_cavitation_position, ...
@@ -592,6 +595,20 @@ else
         if numel(regen.circuit_results) > 1 && ~circuit.failed && isfield(circuit, 'outlet_pressure_ok') && ~circuit.outlet_pressure_ok
             fprintf('    ** outlet pressure %.2f MPa < %.2f MPa required (%s) **\n', ...
                 circuit.outlet_pressure_kPa/1e3, regen.required_outlet_pressure_kPa/1e3, regen.outlet_pressure_target);
+        end
+        if strcmp(regen.fluid, 'H2O') && ~circuit.failed
+            if any(circuit.film_boiling)
+                fprintf('    ** VAPOR FILM over %d of %d stations: heat flux passes the critical heat flux, the film insulates the wall and it overheats; raise flow or pressure **\n', nnz(circuit.film_boiling), numel(circuit.film_boiling));
+            elseif any(circuit.boiling), fprintf('    subcooled boiling at %d of %d stations (bubbles collapse in the cooler water)\n', nnz(circuit.boiling), numel(circuit.boiling));
+            end
+            fprintf('    burnout (CHF) margin: minimum %.2f, limit %.1f  %s\n', circuit.min_burnout_margin, inputs.burnout_margin_limit, ifelse2(circuit.burnout_ok, '(OK)', '** TOO LOW **'));
+            if ~all(circuit.burnout_in_range), fprintf('    the CHF formula is outside its data range at some stations: treat the margin as a guess\n'); end
+            if circuit.onset_of_void, fprintf('    ** vapor builds up (onset of significant void): flow-instability risk; raise flow or pressure **\n'); end
+        elseif circuit.can_boil
+            fprintf('    ** %s CAN BOIL here (below %.2f MPa and its critical temperature): not modeled, so do not trust these wall temperatures; raise the pressure **\n', regen.fluid, regen.critical_pressure_kPa/1e3);
+        elseif any(circuit.pseudo_boiling)
+            fprintf('    warning: pseudo-boiling at %d of %d stations (cold %s at %.1fx its critical pressure under a hot wall): cooling may be weaker than modeled\n', ...
+                nnz(circuit.pseudo_boiling), numel(circuit.pseudo_boiling), regen.fluid, inputs.coolant_inlet_pressure_MPa*1e3/regen.critical_pressure_kPa);
         end
         if isfield(regen, 'coking_checked') && regen.coking_checked && ~circuit.failed && isfinite(circuit.max_coolant_side_wall_temp)
             if circuit.coking_ok

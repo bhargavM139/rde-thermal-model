@@ -15,6 +15,9 @@ function regen = rdeRegen(inputs, engine, circuits)
 %   wall        q*t = theta(T_wg) - theta(T_wc)          (k = k(T), Kirchhoff transform)
 %   coolant     q = hc_eff*(T_wc - T_b);  hc from Hess-Kunz form (H2) or
 %               Sieder-Tate (CH4, water), rib fin efficiency included
+%               water boils once T_wc > T_sat (Thom), and above the critical heat flux a vapor film
+%               covers the wall and the cooling collapses (rdeBoiling). Heat flux there is per
+%               channel-floor area, as in rdeWaterJacket (conservative: ignores the ribs' share)
 %   energy      dH = q*pi*D*ds / mdot  -> T_b from the real-fluid enthalpy
 %   momentum    dP = f*(ds/Dh)*rho*v^2/2, Haaland friction factor
 
@@ -145,6 +148,7 @@ circuit_result.name = circuit.name; circuit_result.axial_position = circuit.axia
 circuit_result.failed = false; circuit_result.overheat = false(station_count, 1);
 circuit_result.heat_rate = 0; circuit_result.feed_tube_pressure_drop_kPa = 0; circuit_result.return_pressure_drop_kPa = 0; circuit_result.feed_tube_velocity = NaN; circuit_result.feed_tube_reach = NaN;
 circuit_result.outlet_pressure_kPa = NaN; circuit_result.outlet_mass_flow = mass_flow - sum(bleed_flows); circuit_result.hairpin = is_hairpin; circuit_result.film_info = film;
+[circuit_result.burnout_margin, circuit_result.boiling_temp, circuit_result.onset_of_void_margin, circuit_result.mass_flux] = deal(nan(station_count, 1)); [circuit_result.boiling, circuit_result.film_boiling, circuit_result.burnout_in_range] = deal(false(station_count, 1));
 circuit_result.mach_number = nan(station_count, 1); circuit_result.choked = false; circuit_result.feed_tube_mach = NaN;
 bulk_temp = inlet_temp; pressure = inlet_pressure;
 run_length = cumsum(circuit.surface_length(:)) - circuit.surface_length(:)/2;           % distance from the channel inlet (thermal entry)
@@ -199,9 +203,22 @@ for station = 1:station_count
     station_area = pi*circuit.diameter(station)*circuit.surface_length(station);
     film_mass_flux = bleed_flows(station)/station_area; if film_mass_flux > 0, film_gas_cp = film.gas_heat_capacity; end
     entry_factor = 1 + (1/3)*(hydraulic_diameter/max(run_length(station), hydraulic_diameter))^(2/3);   % thermal entry length (Gnielinski length factor)
-    coolant_heat_transfer_coeff_of = @(coolant_side_wall_temp) entry_factor*coolantH(fluid, reynolds, prandtl, fluid_conductivity, hydraulic_diameter, bulk_temp, coolant_side_wall_temp, viscosity, pressure, fluid_file);
+    circuit_result.mass_flux(station) = density*velocity;
+    liquid_wall_temp = @(wall_temp) wall_temp;
+    if strcmp(fluid, 'H2O')
+        water = rdeBoiling(pressure, bulk_enthalpy, density*velocity, hydraulic_diameter); circuit_result.boiling_temp(station) = water.boiling_temp;
+        if water.boiling_temp > bulk_temp, liquid_wall_temp = @(wall_temp) min(wall_temp, water.boiling_temp - 1); end    % viscosity of liquid, not vapor, at a boiling wall
+    end
+    coolant_heat_transfer_coeff_of = @(coolant_side_wall_temp) entry_factor*coolantH(fluid, reynolds, prandtl, fluid_conductivity, hydraulic_diameter, bulk_temp, liquid_wall_temp(coolant_side_wall_temp), viscosity, pressure, fluid_file);
     fin_heat_transfer_coeff = @(coolant_heat_transfer_coeff) finEff(coolant_heat_transfer_coeff, wall_props.conductivity(bulk_temp), channel.rib_width_mm/1e3, channel_height, channel_width, channel_pitch);
-    balance_residual = @(gas_side_wall_temp) gasQ(gas_side_wall_temp) - fin_heat_transfer_coeff(coolant_heat_transfer_coeff_of(wallCold(gas_side_wall_temp)))*(wallCold(gas_side_wall_temp) - bulk_temp);
+    coolant_heat_flux_of = @(cold_temp) fin_heat_transfer_coeff(coolant_heat_transfer_coeff_of(cold_temp))*(cold_temp - bulk_temp);       % per hot-wall area
+    floor_share = channel_pitch/channel_width*circuit.diameter(station)/channel_base_diameter;                 % hot-wall area per channel-floor area
+    if strcmp(fluid, 'H2O') && isfinite(water.boiling_temp)      % nucleate boiling takes over where it needs the cooler wall
+        single_phase_flux_of = coolant_heat_flux_of;
+        nucleate_flux_of = @(cold_temp) 1e6*(max(cold_temp - water.boiling_temp, 0)/(water.nucleate_wall_temp(1e6) - water.boiling_temp))^2/floor_share;
+        coolant_heat_flux_of = @(cold_temp) max(single_phase_flux_of(cold_temp), nucleate_flux_of(cold_temp));
+    end
+    balance_residual = @(gas_side_wall_temp) gasQ(gas_side_wall_temp) - coolant_heat_flux_of(wallCold(gas_side_wall_temp));
     adiabatic_temp_600K = adiabatic_temp_lookup(600);
     upper_wall_temp = min(adiabatic_temp_600K, wall_props.temp_range(2)) - 1;
     if balance_residual(upper_wall_temp) > 0
@@ -209,6 +226,23 @@ for station = 1:station_count
         circuit_result.overheat(station) = true;
     else
         gas_side_wall_temp = fzero(balance_residual, [bulk_temp + 0.05, upper_wall_temp]);
+    end
+    if strcmp(fluid, 'H2O')
+        floor_heat_flux = gasQ(gas_side_wall_temp)*floor_share; cold_temp = wallCold(gas_side_wall_temp);
+        circuit_result.burnout_margin(station) = water.burnout_heat_flux/floor_heat_flux; circuit_result.burnout_in_range(station) = water.in_range;
+        if cold_temp > water.boiling_temp && circuit_result.burnout_margin(station) < 1
+            % burnout: a vapor film insulates the channel, so solve the wall again with the film coefficient
+            circuit_result.film_boiling(station) = true;
+            balance_residual = @(wall_temp) gasQ(wall_temp) - fin_heat_transfer_coeff(water.film_coefficient)*(wallCold(wall_temp) - water.boiling_temp);
+            if balance_residual(upper_wall_temp) > 0, gas_side_wall_temp = upper_wall_temp; circuit_result.overheat(station) = true;
+            else, gas_side_wall_temp = fzero(balance_residual, [gas_side_wall_temp, upper_wall_temp]); end
+        elseif isfinite(water.boiling_temp) && cold_temp > water.boiling_temp
+            circuit_result.boiling(station) = nucleate_flux_of(cold_temp) >= single_phase_flux_of(cold_temp);
+            % Saha & Zuber (1974): below this subcooling vapor builds up instead of collapsing (flow instability)
+            if density*velocity*hydraulic_diameter*heat_capacity/fluid_conductivity > 7e4, void_subcooling = 153.8*floor_heat_flux/(density*velocity*heat_capacity);
+            else, void_subcooling = 0.0022*floor_heat_flux*hydraulic_diameter/fluid_conductivity; end
+            circuit_result.onset_of_void_margin(station) = (water.boiling_temp - bulk_temp)/void_subcooling;
+        end
     end
     station_heat_flux = gasQ(gas_side_wall_temp); coolant_side_wall_temp = wallCold(gas_side_wall_temp);
     circuit_result.heat_flux_without_film(station) = heat_transfer_coeff_lookup(gas_side_wall_temp)*(adiabatic_temp_lookup(gas_side_wall_temp) - gas_side_wall_temp); circuit_result.station_mass_flow(station) = mass_flow;
@@ -297,6 +331,11 @@ function regen = applyRegenChecks(regen, inputs, engine)
 % Post-march checks:
 %   1) Outlet pressure >= required fuel-manifold (or ambient) pressure + margin
 %   2) Methane coking: coolant-side wall temperature <= methane_coking_temp_limit_K
+%   3) Water: burnout margin (critical heat flux / heat flux) >= burnout_margin_limit and no vapor build-up
+%   4) Methane/hydrogen: the model has no two-phase heat transfer for them, so flag coolant that is
+%      below BOTH its critical pressure and temperature (it can boil), and warn where cold coolant above the
+%      critical pressure meets a wall hotter than its pseudo-boiling temperature (a dense core
+%      under a light, gas-like layer can cut heat transfer much like a vapor film)
 if isfield(inputs, 'regen_outlet_pressure_margin_MPa'), margin_kPa = inputs.regen_outlet_pressure_margin_MPa*1e3; else, margin_kPa = 0; end
 if isfield(inputs, 'methane_coking_temp_limit_K'), coking_limit_K = inputs.methane_coking_temp_limit_K; else, coking_limit_K = 700; end
 
@@ -351,6 +390,30 @@ for k = 1:numel(regen.circuit_results)
     end
 end
 
+switch regen.fluid
+    case 'CH4', critical_temp = 190.56; critical_pressure = 4599;       % [K], [kPa]
+    case 'H2',  critical_temp = 33.15;  critical_pressure = 1296;
+    otherwise,  critical_temp = NaN;    critical_pressure = NaN;
+end
+for k = 1:numel(regen.circuit_results)
+    circuit = regen.circuit_results(k); count = numel(circuit.gas_side_wall_temp);
+    pressures = circuit.pressure_kPa(1:count); bulk_temps = circuit.temperature(1:count);
+    regen.circuit_results(k).min_burnout_margin = min(circuit.burnout_margin);
+    regen.circuit_results(k).burnout_ok = ~strcmp(regen.fluid, 'H2O') || (~circuit.failed && min(circuit.burnout_margin) >= inputs.burnout_margin_limit);
+    regen.circuit_results(k).onset_of_void = any(circuit.onset_of_void_margin <= 1);
+    regen.circuit_results(k).can_boil = any(pressures < critical_pressure & bulk_temps < critical_temp & pressures > 0);
+    regen.circuit_results(k).pseudo_boiling = false(count, 1);
+    if isfinite(critical_temp)
+        for station = find(pressures(:)' >= critical_pressure & bulk_temps(:)' < 2*critical_temp & isfinite(circuit.coolant_side_wall_temp(:)'))
+            trial_temps = linspace(critical_temp, 2*critical_temp, 80);                       % pseudo-boiling temperature = heat-capacity peak
+            [~, peak_index] = max(refpropm('C', 'T', trial_temps, 'P', pressures(station), [lower(fluidName(regen.fluid)) '.fld']));
+            regen.circuit_results(k).pseudo_boiling(station) = bulk_temps(station) < trial_temps(peak_index) && circuit.coolant_side_wall_temp(station) > trial_temps(peak_index);
+        end
+    end
+end
+regen.critical_pressure_kPa = critical_pressure;
+regen.boiling_ok = all([regen.circuit_results.burnout_ok]) && ~any([regen.circuit_results.onset_of_void]) && ~any([regen.circuit_results.can_boil]);
+
 regen.required_outlet_pressure_kPa = required_pressure_kPa;
 regen.outlet_pressure_target = pressure_target;
 if regen.failed || ~isfinite(regen.outlet_pressure_kPa)
@@ -383,4 +446,8 @@ else
     regen.coking_margin_K = NaN;
     regen.coking_ok = true;
 end
+end
+
+function name = fluidName(fluid)
+if strcmp(fluid, 'H2'), name = 'hydrogen'; else, name = 'methane'; end
 end

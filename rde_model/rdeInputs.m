@@ -216,6 +216,8 @@ inputs.regen_wall_temp_limit_K = 'same';   % wall limit for the regen liner: 'sa
                                     %  'material' (e.g. 1000 K for GRCop-84) or a number [K]
 inputs.regen_outlet_pressure_margin_MPa = 0; % extra margin above required fuel-manifold (or ambient) pressure [MPa]
 inputs.methane_coking_temp_limit_K = 700;  % coolant-side wall limit for CH4 coking [K] (~700 K conservative on copper, up to ~900 K for high-purity CH4)
+inputs.burnout_margin_limit = 1.5;         % water coolant: smallest acceptable critical heat flux / heat flux. Below 1 a vapor film
+                                    %  forms and the wall burns out; the formula scatters by ~28%, so 1.5-2 is common
 inputs.inner_flow_fraction = 'auto';      % coolant fraction through the inner wall, 'auto' (split giving the
                                     %  lowest peak wall temperature) or 'equalT' (equal outlet temperatures)
 inputs.wall_thickness_mm = 1.0;         % hot-wall thickness between gas and coolant channel [mm]

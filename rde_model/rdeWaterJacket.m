@@ -28,6 +28,9 @@ function jacket_result = rdeWaterJacket(inputs, circuits)
 %                   q_CHF = G*h_fg*0.0722*We^-0.312*(rho_f/rho_g)^-0.644*(1 - 0.900*(rho_f/rho_g)^0.724*x)
 %                   We = G^2*D/(rho_f*sigma), x = (h_b - h_f)/h_fg (negative = subcooled)
 %                 margin = q_CHF/q_c  (keep well above 1; 1.5-2 is common practice)
+%                 below 1 a vapor film covers the wall (film boiling): the water takes up far less
+%                 heat, so the wall is solved again with the film coefficient (rdeBoiling) and
+%                 normally overheats. The circuit is then marked failed.
 %   energy / momentum as in rdeRegen (real water properties, Haaland friction)
 %   entrance      inputs.jacket.inlet_pressure_MPa is the inlet-manifold pressure; entering the
 %                 passage costs (1 + K)*rho*v^2/2 (sharp edge K = 0.5, rounded 0.05)
@@ -49,9 +52,6 @@ function jacket_result = rdeWaterJacket(inputs, circuits)
 %   the wall to reach steady temperature after ignition, ~ 2*t^2/alpha)
 
 jacket_inputs = inputs.jacket;
-sat_table = load(fullfile(fileparts(mfilename('fullpath')), '..', 'support', 'H2O_sat.mat'));
-log_sat_pressure = log(sat_table.P_kPa(:));
-saturation = @(balance_residual, pressure) interp1(log_sat_pressure, sat_table.(balance_residual)(:), log(min(max(pressure, sat_table.P_kPa(1)), sat_table.P_kPa(end))), 'linear');
 wall_props = wallMaterial(jacket_inputs.material);
 for circuit_index = 1:numel(circuits)
     circuit = circuits(circuit_index);
@@ -68,7 +68,7 @@ for circuit_index = 1:numel(circuits)
     circuit_result = struct('axial_position', circuit.axial_position(:), 'temperature', zeros(station_count+1,1), 'pressure_kPa', zeros(station_count+1,1), 'bulk_enthalpy', zeros(station_count+1,1));
     [circuit_result.boiling_temp, circuit_result.gas_side_wall_temp, circuit_result.coolant_side_wall_temp, circuit_result.heat_flux, circuit_result.coolant_heat_flux, circuit_result.burnout_heat_flux, circuit_result.burnout_margin, circuit_result.velocity, circuit_result.reynolds_number, circuit_result.coolant_heat_transfer_coeff] = deal(nan(station_count,1));
     [circuit_result.passage_pressure_kPa, circuit_result.vapor_pressure_kPa, circuit_result.cavitation_number, circuit_result.subcooling, circuit_result.onset_of_void_subcooling, circuit_result.heat_flux_without_film, circuit_result.station_mass_flow] = deal(nan(station_count,1));
-    circuit_result.boiling = false(station_count,1); circuit_result.onset_of_void = false(station_count,1); circuit_result.film = bleed_flows > 0;
+    circuit_result.film_boiling = false(station_count,1); circuit_result.boiling = false(station_count,1); circuit_result.onset_of_void = false(station_count,1); circuit_result.film = bleed_flows > 0;
     [entrance_loss, contraction] = edgeLoss(jacket_inputs);
     bulk_temp = jacket_inputs.inlet_temp_K; pressure = jacket_inputs.inlet_pressure_MPa*1e3; mass_flow = circuit.mass_flow;
     bulk_enthalpy = refpropm('H','T',bulk_temp,'P',pressure,'water.fld');
@@ -106,7 +106,7 @@ for circuit_index = 1:numel(circuits)
         friction_factor = (-1.8*log10((jacket_inputs.roughness_um*1e-6/hydraulic_diameter/3.7)^1.11 + 6.9/reynolds))^-2;      % Haaland (rough)
         nusselt = nuWater(reynolds, prandtl, friction_factor, hydraulic_diameter, run_length(station));
         coolant_heat_transfer_coeff_uncorrected = nusselt*water_conductivity/hydraulic_diameter;
-        boiling_temp = saturation('Tsat', pressure);
+        water = rdeBoiling(pressure, bulk_enthalpy, mass_flux, hydraulic_diameter); boiling_temp = water.boiling_temp;
         effective_heat_transfer_coeff = coolant_heat_transfer_coeff_uncorrected*fin(circuit_jacket, coolant_heat_transfer_coeff_uncorrected, wall_props, bulk_temp, circuit.diameter(station), wall_thickness);
         heat_transfer_coeff_lookup  = griddedInterpolant(circuit.trial_wall_temps, circuit.avg_heat_transfer_coeff(station,:), 'linear', 'nearest');
         adiabatic_temp_lookup = griddedInterpolant(circuit.trial_wall_temps, circuit.adiabatic_wall_temp(station,:),  'linear', 'nearest');
@@ -119,22 +119,27 @@ for circuit_index = 1:numel(circuits)
         coolant_side_temp_by_conduction = @(gas_side_wall_temp) wall_props.temp_from_kirchhoff(wall_props.kirchhoff(gas_side_wall_temp) - gas_heat_flux_of(gas_side_wall_temp)*wall_thickness);
         upper_wall_temp = min(adiabatic_temp_lookup(600), wall_props.temp_range(2)) - 1;
         for pass_index = 1:2                               % pass 2: with the wall-viscosity correction
-            coolant_side_temp_by_cooling = @(gas_side_wall_temp) coolWall(gas_heat_flux_of(gas_side_wall_temp)*wetted_area_ratio, bulk_temp, effective_heat_transfer_coeff, boiling_temp, pressure);
+            coolant_side_temp_by_cooling = @(gas_side_wall_temp) coolWall(gas_heat_flux_of(gas_side_wall_temp)*wetted_area_ratio, bulk_temp, effective_heat_transfer_coeff, water);
             balance_residual = @(gas_side_wall_temp) coolant_side_temp_by_conduction(gas_side_wall_temp) - coolant_side_temp_by_cooling(gas_side_wall_temp);
             if balance_residual(upper_wall_temp) < 0, gas_side_wall_temp = upper_wall_temp; circuit_result.failed = true; else, gas_side_wall_temp = fzero(balance_residual, [bulk_temp + 0.05, upper_wall_temp]); end
-            heat_flux = gas_heat_flux_of(gas_side_wall_temp); coolant_heat_flux = heat_flux*wetted_area_ratio; [coolant_side_wall_temp, is_boiling] = coolWall(coolant_heat_flux, bulk_temp, effective_heat_transfer_coeff, boiling_temp, pressure);
+            heat_flux = gas_heat_flux_of(gas_side_wall_temp); coolant_heat_flux = heat_flux*wetted_area_ratio; [coolant_side_wall_temp, is_boiling] = coolWall(coolant_heat_flux, bulk_temp, effective_heat_transfer_coeff, water);
             if pass_index == 1
                 wall_viscosity = refpropm('V','T',max(min(coolant_side_wall_temp, boiling_temp - 1), bulk_temp),'P',pressure,'water.fld');
                 coolant_heat_transfer_coeff = coolant_heat_transfer_coeff_uncorrected*(viscosity/wall_viscosity)^0.11;              % liquid being heated: thinner near the wall
                 effective_heat_transfer_coeff = coolant_heat_transfer_coeff*fin(circuit_jacket, coolant_heat_transfer_coeff, wall_props, bulk_temp, circuit.diameter(station), wall_thickness);
             end
         end
-        % burnout (Hall & Mudawar 2000, local subcooled form)
-        liquid_enthalpy = saturation('hf', pressure); latent_heat = saturation('hg', pressure) - liquid_enthalpy; liquid_density = saturation('rhof', pressure); vapor_density = saturation('rhog', pressure); surface_tension = saturation('sigma', pressure);
-        quality = (bulk_enthalpy - liquid_enthalpy)/latent_heat; weber = mass_flux^2*hydraulic_diameter/(liquid_density*surface_tension);
-        burnout_heat_flux = mass_flux*latent_heat*0.0722*weber^-0.312*(liquid_density/vapor_density)^-0.644*(1 - 0.900*(liquid_density/vapor_density)^0.724*quality);
+        % burnout (Hall & Mudawar 2000, local subcooled form); the margin uses the heat flux with a wetted wall
+        burnout_heat_flux = water.burnout_heat_flux; burnout_margin = burnout_heat_flux/coolant_heat_flux;
+        if burnout_margin < 1 && coolant_side_wall_temp > boiling_temp      % vapor film: solve the wall again with film boiling
+            circuit_result.film_boiling(station) = true; circuit_result.failed = true; is_boiling = false;
+            effective_heat_transfer_coeff = water.film_coefficient*fin(circuit_jacket, water.film_coefficient, wall_props, boiling_temp, circuit.diameter(station), wall_thickness);
+            balance_residual = @(gas_side_wall_temp) coolant_side_temp_by_conduction(gas_side_wall_temp) - (boiling_temp + gas_heat_flux_of(gas_side_wall_temp)*wetted_area_ratio/effective_heat_transfer_coeff);
+            if balance_residual(upper_wall_temp) < 0, gas_side_wall_temp = upper_wall_temp; else, gas_side_wall_temp = fzero(balance_residual, [gas_side_wall_temp, upper_wall_temp]); end
+            heat_flux = gas_heat_flux_of(gas_side_wall_temp); coolant_heat_flux = heat_flux*wetted_area_ratio; coolant_side_wall_temp = coolant_side_temp_by_conduction(gas_side_wall_temp);
+        end
         circuit_result.boiling_temp(station) = boiling_temp; circuit_result.gas_side_wall_temp(station) = gas_side_wall_temp; circuit_result.coolant_side_wall_temp(station) = coolant_side_wall_temp; circuit_result.heat_flux(station) = heat_flux; circuit_result.coolant_heat_flux(station) = coolant_heat_flux; circuit_result.burnout_heat_flux(station) = burnout_heat_flux;
-        circuit_result.burnout_margin(station) = burnout_heat_flux/coolant_heat_flux; circuit_result.boiling(station) = is_boiling; circuit_result.velocity(station) = velocity; circuit_result.reynolds_number(station) = reynolds; circuit_result.coolant_heat_transfer_coeff(station) = effective_heat_transfer_coeff;
+        circuit_result.burnout_margin(station) = burnout_margin; circuit_result.boiling(station) = is_boiling; circuit_result.velocity(station) = velocity; circuit_result.reynolds_number(station) = reynolds; circuit_result.coolant_heat_transfer_coeff(station) = effective_heat_transfer_coeff;
         % cavitation and bubble collapse
         circuit_result.passage_pressure_kPa(station) = pressure; circuit_result.vapor_pressure_kPa(station) = vapor_pressure; circuit_result.cavitation_number(station) = (pressure - vapor_pressure)/dynamic_pressure; circuit_result.subcooling(station) = boiling_temp - bulk_temp;
         if mass_flux*hydraulic_diameter*heat_capacity/water_conductivity > 7e4, circuit_result.onset_of_void_subcooling(station) = 153.8*coolant_heat_flux/(mass_flux*heat_capacity); else, circuit_result.onset_of_void_subcooling(station) = 0.0022*coolant_heat_flux*hydraulic_diameter/water_conductivity; end   % Saha-Zuber
@@ -165,7 +170,7 @@ for circuit_index = 1:numel(circuits)
     jacket_result.circuit_results(circuit_index) = circuit_result; %#ok<AGROW>
     [min_margin, min_index] = min(circuit_result.burnout_margin);
     summary = struct('name', circuit.name, 'max_gas_side_wall_temp', max(circuit_result.gas_side_wall_temp), 'max_coolant_side_wall_temp', max(circuit_result.coolant_side_wall_temp), ...
-        'min_burnout_margin', min_margin, 'min_burnout_margin_position', circuit_result.axial_position(min_index), 'boils', any(circuit_result.boiling), ...
+        'min_burnout_margin', min_margin, 'min_burnout_margin_position', circuit_result.axial_position(min_index), 'film_boiling', any(circuit_result.film_boiling), 'boils', any(circuit_result.boiling), ...
         'boiling_start_position', circuit_result.axial_position(find(circuit_result.boiling, 1)), 'outlet_temp', circuit_result.temperature(find(circuit_result.temperature > 0, 1, 'last')), ...
         'pressure_drop_kPa', jacket_inputs.inlet_pressure_MPa*1e3 - pressure, 'heat_rate', heat_in, 'max_velocity', max(circuit_result.velocity), ...
         'water_reaches_boiling', any(circuit_result.temperature(2:end) >= circuit_result.boiling_temp - 0.5), 'failed', circuit_result.failed);
@@ -235,11 +240,11 @@ coeffs = [-7.85951783 1.84408259 -11.7866497 22.6807411 -15.9618719 1.80122502];
 vapor_pressure = 22064*exp(critical_temp/min(temp, critical_temp)*(coeffs(1)*reduced_gap + coeffs(2)*reduced_gap^1.5 + coeffs(3)*reduced_gap^3 + coeffs(4)*reduced_gap^3.5 + coeffs(5)*reduced_gap^4 + coeffs(6)*reduced_gap^7.5));
 end
 
-function [wall_temp, is_boiling] = coolWall(coolant_heat_flux, bulk_temp, effective_heat_transfer_coeff, boiling_temp, pressure)
+function [wall_temp, is_boiling] = coolWall(coolant_heat_flux, bulk_temp, effective_heat_transfer_coeff, water)
 single_phase_wall_temp = bulk_temp + coolant_heat_flux/effective_heat_transfer_coeff;                                    % single phase
 is_boiling = false; wall_temp = single_phase_wall_temp;
-if single_phase_wall_temp > boiling_temp
-    boiling_wall_temp = boiling_temp + 22.65*sqrt(max(coolant_heat_flux, 0)/1e6)*exp(-pressure/8.7e3);   % Thom (P in kPa -> 8.7 MPa)
+if single_phase_wall_temp > water.boiling_temp
+    boiling_wall_temp = water.nucleate_wall_temp(coolant_heat_flux);
     if boiling_wall_temp < single_phase_wall_temp, wall_temp = boiling_wall_temp; is_boiling = true; end
 end
 end
