@@ -146,6 +146,9 @@ for station = 1:station_count
         % the annulus itself is a turbulent duct (Re on the hydraulic diameter ~2e4-1e5), so between
         % waves the wall never sees less than ordinary turbulent duct flow: St = 0.023 Re^-0.2 Pr^-0.6,
         % with the local thermal-entry factor 1 + (1/3)(Dh/z)^(2/3) already used for the coolant passages
+        % Properties are at the reference temperature. The usual form of this formula uses the bulk gas temperature,
+        % which gives ~13-17% less heat flux. Neither choice, nor Gnielinski's formula, changes how fast heat
+        % flux grows with flow rate by more than 0.05 in the exponent (see the README).
         duct_reynolds = max(reference_density.*gas_speed*engine.hydraulic_diameter./reference_viscosity, 1);
         entry_factor = 1 + (1/3)*(engine.hydraulic_diameter/max(height, engine.hydraulic_diameter))^(2/3);
         duct_heat_transfer_coeff = entry_factor*0.023*duct_reynolds.^(-0.2).*prandtl.^(-0.6).*reference_density.*gas_speed.*heat_capacity;
