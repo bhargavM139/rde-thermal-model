@@ -259,6 +259,8 @@ if isfield(engine, 'injector')
     savefig(fig, output_folder, '7_injector');
 end
 
+if isfield(results, 'cooled_wall') && ~isempty(results.cooled_wall), coolingOverTime(results, output_folder); end
+
 %% 5 wall material
 fig = figure('Name', 'Wall conductivity', 'Color', 'w', 'Position', [140 140 520 380]);
 wall_props = wallMaterial(inputs.wall_material_chamber);
@@ -338,6 +340,45 @@ xlabel(tiles(4), 'time [s]'); ylabel(tiles(4), 'heat absorbed [kJ]'); title(tile
 for tile = 1:4, legend(tiles(tile), 'Location', 'best', 'Box', 'off'); end
 title(layout, {'Inner vs outer chamber wall', 'both get the same gas-side heat transfer coefficient, so differences come from shape, thickness and material'}, 'FontSize', 11)
 savefig(fig, output_folder, '13_inner_vs_outer');
+end
+
+function coolingOverTime(results, output_folder)
+% cooled liners from ignition to shutdown, and what happens if the coolant stops with the flame on
+cooled = results.cooled_wall; inputs = results.inputs; mm_per_m = 1e3; ms_per_s = 1e3; wall_colors = [37 125 224; 244 114 48]/255;
+fig = figure('Name', 'Cooling over time', 'Color', 'w', 'Position', [120 80 1100 780]);
+layout = tiledlayout(fig, 2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
+for tile = 1:4, tiles(tile) = nexttile(tile); hold on; grid on; end %#ok<AGROW>
+shown_after_loss = 0;
+for index = 1:numel(cooled)
+    wall = cooled(index); color = wall_colors(index, :); hottest = wall.hottest_station;
+    plot(tiles(1), wall.time, wall.gas_side_wall_temp(hottest, :), 'Color', color, 'LineWidth', 2, 'DisplayName', [wall.name ', gas side'])
+    plot(tiles(1), wall.time, wall.coolant_side_wall_temp(hottest, :), ':', 'Color', color, 'LineWidth', 2, 'DisplayName', [wall.name ', coolant side'])
+    plot(tiles(2), wall.time(2:end), wall.heat_in(2:end)/1e3, 'Color', color, 'LineWidth', 2, 'DisplayName', [wall.name ', from the gas'])
+    plot(tiles(2), wall.time(2:end), wall.heat_out(2:end)/1e3, ':', 'Color', color, 'LineWidth', 2, 'DisplayName', [wall.name ', into the coolant'])
+    peak = max(wall.loss.gas_side_wall_temp, [], 1); since_loss = ms_per_s*(wall.loss.time - wall.loss.loss_time_s);
+    plot(tiles(4), since_loss, peak, 'Color', color, 'LineWidth', 2, 'DisplayName', wall.name)
+    if isfinite(wall.loss.time_to_limit_after_loss_s)
+        plot(tiles(4), ms_per_s*wall.loss.time_to_limit_after_loss_s, wall.temp_limit, 'o', 'Color', color, 'MarkerFaceColor', color, 'MarkerSize', 8, 'HandleVisibility', 'off')
+        shown_after_loss = max(shown_after_loss, ms_per_s*wall.loss.time_to_limit_after_loss_s);
+    end
+end
+xline(tiles(1), inputs.burn_time_s, 'k:', 'flame off', 'HandleVisibility', 'off'); xlim(tiles(1), [0, 1.3*inputs.burn_time_s])
+xlabel(tiles(1), 'time [s]'); ylabel(tiles(1), 'wall temperature [K]'); title(tiles(1), 'Hottest spot of each liner')
+xlim(tiles(2), [0, 1.3*inputs.burn_time_s]); xlabel(tiles(2), 'time [s]'); ylabel(tiles(2), 'heat flow [kW]'); title(tiles(2), 'Heat in from the gas and out to the coolant')
+wall = cooled(1); [positions, order] = sort(wall.axial_position); moments = [0.05 0.2 0.5 1]*3*min(wall.settling_time_s, inputs.burn_time_s/3); shades = [182 213 248; 106 171 241; 37 125 224; 15 74 150]/255;
+for moment = 1:numel(moments)
+    [~, step] = min(abs(wall.time - moments(moment)));
+    plot(tiles(3), mm_per_m*positions, wall.gas_side_wall_temp(order, step), 'Color', shades(moment, :), 'LineWidth', 2, 'DisplayName', sprintf('%.0f ms', ms_per_s*wall.time(step)))
+end
+plot(tiles(3), mm_per_m*positions, wall.steady_gas_side_wall_temp(order), 'k--', 'LineWidth', 1.2, 'DisplayName', 'steady-state solver')
+xlabel(tiles(3), 'x from injector [mm]'); ylabel(tiles(3), 'gas-side wall temperature [K]'); title(tiles(3), sprintf('%s liner warming up after ignition', wall.name))
+yline(tiles(4), cooled(1).temp_limit, 'k--', sprintf('%.0f K limit', cooled(1).temp_limit), 'HandleVisibility', 'off');
+if shown_after_loss == 0, shown_after_loss = 200; end
+xlim(tiles(4), [-0.3 2]*shown_after_loss); ylim(tiles(4), [300, 1.5*cooled(1).temp_limit])
+xlabel(tiles(4), 'time since the coolant stopped [ms]'); ylabel(tiles(4), 'hottest wall temperature [K]'); title(tiles(4), 'If the coolant stops and the flame stays on')
+for tile = 1:4, legend(tiles(tile), 'Location', 'best', 'Box', 'off'); end
+title(layout, 'Cooled walls over time', 'FontSize', 11)
+savefig(fig, output_folder, '15_cooling_over_time');
 end
 
 function markSpike(circuit, engine, mm_per_m)
