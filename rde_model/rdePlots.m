@@ -140,6 +140,7 @@ if isfield(results, 'heatsink')
     xlabel('x from injector [mm]'); ylabel('cycle-average q [MW/m^2]'); legend('Location', 'best')
     title('Heat flux into the walls at burn end')
     savefig(fig, output_folder, '4_heatsink');
+    if isfield(results, 'energy_balance'), temperatureMaps(results, output_folder); innerOuter(results, output_folder); end   % 2-D conduction
 elseif isfield(results, 'jacket')
     jacket = results.jacket;
     fig = figure('Name', 'Water jacket', 'Color', 'w', 'Position', [120 60 1150 950]);
@@ -265,6 +266,78 @@ temps = linspace(wall_props.temp_range(1), wall_props.temp_range(2), 300);
 plot(temps, wall_props.conductivity(temps), 'LineWidth', 1.8); grid on
 xlabel('T [K]'); ylabel('k [W/(m K)]'); title(['k(T) of ' wall_props.name ' (replaces a single k)'])
 savefig(fig, output_folder, '5_wall_k_of_T');
+end
+
+function temperatureMaps(results, output_folder)
+% temperature through both walls (top half of the engine) early in the burn, at burn end and after the soak
+heatsink = results.heatsink; engine = results.engine; inputs = results.inputs; mm_per_m = 1e3;
+times = heatsink(1).profile_times;
+[~, early] = min(abs(times - 0.2*inputs.burn_time_s)); [~, burn_end] = min(abs(times - heatsink(1).time(heatsink(1).burn_end_index)));
+shown = unique([early burn_end numel(times)]);
+is_outer = strcmp({heatsink.kind}, 'shell');
+fig = figure('Name', 'Wall temperature maps', 'Color', 'w', 'Position', [100 60 900 330*numel(shown)]);
+layout = tiledlayout(fig, numel(shown), 1, 'TileSpacing', 'compact', 'Padding', 'compact');
+hottest = max(arrayfun(@(piece) max(piece.surface_temp_test(:)), heatsink));
+levels = 100*floor((min(inputs.initial_temp_K, 293) - 1)/100):100:100*ceil(hottest/100);     % start below the coldest metal
+light_to_dark = interp1([0 0.5 1], [253 236 224; 244 114 48; 92 30 4]/255, linspace(0, 1, 256));
+for panel = shown
+    axes_handle = nexttile; hold on
+    for group = {find(is_outer), find(~is_outer)}
+        [positions, radii, temps] = deal([]);
+        for piece = heatsink(group{1})
+            for station = 1:numel(piece.axial_position)          % carry the outermost cells out to the real surfaces
+                profile = piece.temp_profiles{station}(:, panel);
+                radii(:, end+1) = [piece.inner_radius(station); piece.cell_center_radii{station}(:); piece.outer_radius(station)]; %#ok<AGROW>
+                temps(:, end+1) = profile([1 1:end end]); %#ok<AGROW>
+                positions(:, end+1) = piece.axial_position(station)*ones(size(radii, 1), 1); %#ok<AGROW>
+            end
+        end
+        if isempty(temps), continue; end
+        contourf(mm_per_m*positions, mm_per_m*radii, temps, levels, 'LineColor', [1 1 1], 'LineWidth', 0.5);
+        contour(mm_per_m*positions, mm_per_m*radii, temps, heatsink(group{1}(1)).temp_limit*[1 1], 'LineColor', 'k', 'LineWidth', 2);
+        plot(mm_per_m*[positions(1, :) fliplr(positions(end, :)) positions(1, 1)], mm_per_m*[radii(1, :) fliplr(radii(end, :)) radii(1, 1)], 'Color', [0.4 0.4 0.4])
+    end
+    gap_label = 'hot gas'; if times(panel) > inputs.burn_time_s + 1e-9, gap_label = 'annulus'; end
+    axis equal tight; clim([inputs.initial_temp_K, levels(end)]); colormap(axes_handle, light_to_dark); ylabel('radius [mm]')
+    text(mm_per_m*engine.chamber_length/2, mm_per_m*(engine.annulus_inner_radius + engine.annulus_gap/2), gap_label, 'HorizontalAlignment', 'center', 'FontSize', 8)
+    state = 'flame on'; if times(panel) > inputs.burn_time_s + 1e-9, state = 'flame off, heat soaking in'; elseif panel == burn_end, state = 'burn end'; end
+    title(sprintf('t = %.2f s (%s)', times(panel), state))
+end
+xlabel('x from injector [mm]')
+bar_handle = colorbar; bar_handle.Layout.Tile = 'east'; bar_handle.Label.String = 'wall temperature [K]';
+title(layout, sprintf('Temperature inside the walls (outer wall above, center body and spike below; black line = %.0f K limit)', heatsink(1).temp_limit), 'FontSize', 11)
+savefig(fig, output_folder, '12_temperature_maps');
+end
+
+function innerOuter(results, output_folder)
+% outer chamber wall against the center body beside it
+heatsink = results.heatsink; inputs = results.inputs; mm_per_m = 1e3; burn_end = results.burn_end_index;
+walls = [find(strcmp({heatsink.name}, 'chamber outer wall')), find(strcmp({heatsink.name}, 'chamber inner body'))];
+names = {'outer wall', 'inner wall (center body)'}; wall_colors = [37 125 224; 244 114 48]/255;
+fig = figure('Name', 'Inner vs outer wall', 'Color', 'w', 'Position', [120 80 1050 760]);
+layout = tiledlayout(fig, 2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
+for tile = 1:4, tiles(tile) = nexttile(tile); hold on; grid on; end %#ok<AGROW>
+for index = 1:2
+    piece = heatsink(walls(index)); style = {'Color', wall_colors(index, :), 'LineWidth', 2, 'DisplayName', names{index}};
+    [~, hottest] = max(piece.surface_temp(:, burn_end));
+    if index == 1, station = hottest; end                       % compare both walls at the same place
+    heated_radius = piece.inner_radius(station); if index == 2, heated_radius = piece.outer_radius(station); end
+    [depths, order] = sort(abs(piece.cell_center_radii{station} - heated_radius)); profile = piece.burn_end_temp_profiles{station};
+    absorbed = cumtrapz(piece.time, 2*pi*heated_radius*trapz(piece.axial_position, piece.heat_flux_test, 1));
+    plot(tiles(1), piece.time, piece.surface_temp_test(station, :), style{:})
+    plot(tiles(2), mm_per_m*piece.axial_position, piece.surface_temp(:, burn_end), style{:})
+    plot(tiles(3), mm_per_m*depths, profile(order), style{:})
+    plot(tiles(4), piece.time, absorbed/1e3, style{:})
+end
+station_mm = mm_per_m*heatsink(walls(1)).axial_position(station);
+xlabel(tiles(1), 'time [s]'); ylabel(tiles(1), 'surface temperature [K]'); title(tiles(1), sprintf('Surface temperature at x = %.0f mm', station_mm))
+xline(tiles(1), inputs.burn_time_s, 'k:', 'flame off', 'HandleVisibility', 'off');
+xlabel(tiles(2), 'x from injector [mm]'); ylabel(tiles(2), 'surface temperature [K]'); title(tiles(2), 'Along the chamber at burn end')
+xlabel(tiles(3), 'depth below the heated surface [mm]'); ylabel(tiles(3), 'temperature [K]'); title(tiles(3), sprintf('Through the wall at burn end, x = %.0f mm', station_mm))
+xlabel(tiles(4), 'time [s]'); ylabel(tiles(4), 'heat absorbed [kJ]'); title(tiles(4), 'Heat absorbed by the chamber section')
+for tile = 1:4, legend(tiles(tile), 'Location', 'best', 'Box', 'off'); end
+title(layout, {'Inner vs outer chamber wall', 'both get the same gas-side heat transfer coefficient, so differences come from shape, thickness and material'}, 'FontSize', 11)
+savefig(fig, output_folder, '13_inner_vs_outer');
 end
 
 function markSpike(circuit, engine, mm_per_m)
