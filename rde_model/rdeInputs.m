@@ -147,6 +147,7 @@ inputs.cooling = 'heatsink';  % 'heatsink' : uncooled copper, transient conducti
 inputs.burn_time_s = 1.0;         % burn duration [s]
 inputs.conduction_model = '2D';        % '2D' (heat spreads through AND along the walls; spike joined to the
                                     %  center body) or '1D' (independent radial slices, faster)
+inputs.coolant_loss_time_s = 'mid-burn';    % cooled walls: when the coolant stops in the loss-of-coolant case [s], or 'mid-burn'
 inputs.simulation_time_s = 3.0;         % how long to march the heat-sink model (to find failure time) [s]
 inputs.initial_temp_K = 293;         % hardware temperature before the burn [K]
 inputs.outside_heat_transfer_coeff_Wm2K = 10;          % natural convection on the outside of the chamber
@@ -246,7 +247,8 @@ inputs.number_of_nozzle_stations = 40;
 inputs.number_of_cycle_points = 800;         % points across one wave period
 inputs.number_of_radial_cells = 40;          % radial cells in the heat-sink walls
 inputs.first_radial_cell_um = 20;           % thickness of the cell at the heated surface [um] (2D conduction)
-inputs.time_step_s = 2e-3;        % heat-sink time step [s]
+inputs.time_step_s = 2e-3;        % heat-sink time step [s] (cooled liners: the largest step)
+inputs.number_of_liner_cells = 20;           % cells through a cooled liner (rdeCooledWall)
 inputs.make_plots = true;
 inputs.save_results = true;       % writes results\RDE_results.mat
 inputs.verbose = true;

@@ -70,6 +70,8 @@ if strcmpi(inputs.cooling, 'water')
     [unique_positions, unique_index] = unique(outer_circuit.axial_position(valid)); valid_wall_temps = outer_circuit.gas_side_wall_temp(valid);
     chamber_wall_temps = interp1(unique_positions, valid_wall_temps(unique_index), chamber_positions, 'linear', 'extrap');
     jacket_props = wallMaterial(inputs.jacket.material);
+    jacket_limit = inputs.wall_temp_limit_K; if ischar(jacket_limit) || isstring(jacket_limit), jacket_limit = jacket_props.temp_limit; end
+    results.cooled_wall = rdeCooledWall(inputs, circuits, jacket_result.circuit_results, [jacket_result.circuit_results.wall_thickness], jacket_props, jacket_limit);
     for index = 1:numel(jacket_result.circuit_results)
         liner_temp_drop = jacket_result.circuit_results(index).gas_side_wall_temp - jacket_result.circuit_results(index).coolant_side_wall_temp;
         mean_liner_temp = 0.5*(jacket_result.circuit_results(index).gas_side_wall_temp + jacket_result.circuit_results(index).coolant_side_wall_temp);
@@ -79,6 +81,10 @@ if strcmpi(inputs.cooling, 'water')
     end
 elseif is_regen
     results.regen = regen;
+    if ~regen.failed
+        liner_limits = arrayfun(@(index) regenTlimit(inputs, index), 1:numel(circuits)); coking_limit = NaN; if strcmp(regen.fluid, 'CH4'), coking_limit = inputs.methane_coking_temp_limit_K; end
+        results.cooled_wall = rdeCooledWall(inputs, circuits, regen.circuit_results, inputs.wall_thickness_mm/1e3, arrayfun(@(circuit) wallMaterial(circuit.material), circuits), liner_limits, coking_limit);
+    end
     if ~any(strcmpi(inputs.regen_walls, {'both', 'outer+center'}))   % uncooled parts stay heat-sink
         heatsink_bodies = buildBodies2D(inputs, engine, chamber_positions, chamber_avg_heat_transfer_coeff, chamber_adiabatic_temps, nozzle, trial_wall_temps);
         uncooled_body = heatsink_bodies(2);                                  % 'outer': center body + spike
@@ -462,6 +468,15 @@ if isfield(engine.gas_energy, 'wall_loss_fraction')
     fprintf('Gas energy: walls take %.1f%% of the heat of combustion inside the chamber; burned fraction %.2f\n', ...
         100*engine.gas_energy.wall_loss_fraction, engine.gas_energy.burned_fraction);
     if ~engine.gas_energy.pressure_matched, fprintf('  measured pressure is above what complete burning gives: burned fraction held at 1\n'); end
+end
+if isfield(results, 'cooled_wall')
+    for wall = results.cooled_wall
+        fprintf('Cooling over time, %s: hottest spot peaks at %.0f K (limit %.0f K), settles in %.0f ms; coolant carries away %.0f%% of the heat taken in\n', ...
+            wall.name, max(wall.gas_side_wall_temp(:)), wall.temp_limit, 1e3*wall.settling_time_s, 100*wall.total_heat_out/wall.total_heat_in);
+        if isfinite(wall.burnout_time_s), fprintf('  ** BURNOUT: a vapor film covers part of the wall %.0f ms after ignition **\n', 1e3*wall.burnout_time_s); end
+        if isfinite(wall.coking_time_s), fprintf('  ** methane side passes the coking limit %.0f ms after ignition **\n', 1e3*wall.coking_time_s); end
+        if wall.loss.time_to_limit_after_loss_s > 0 && isfinite(wall.loss.time_to_limit_after_loss_s), fprintf('  if the coolant stops with the flame on: %.0f ms until the wall limit\n', 1e3*wall.loss.time_to_limit_after_loss_s); end
+    end
 end
 wave = results.wave;
 fprintf('Chamber heat flux (outer wall): cycle-average %.2f MW/m^2 (min %.2f, max %.2f), instantaneous peak %.0f MW/m^2\n', ...

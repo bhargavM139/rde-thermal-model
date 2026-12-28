@@ -68,6 +68,7 @@ for circuit_index = 1:numel(circuits)
     circuit_result = struct('axial_position', circuit.axial_position(:), 'temperature', zeros(station_count+1,1), 'pressure_kPa', zeros(station_count+1,1), 'bulk_enthalpy', zeros(station_count+1,1));
     [circuit_result.boiling_temp, circuit_result.gas_side_wall_temp, circuit_result.coolant_side_wall_temp, circuit_result.heat_flux, circuit_result.coolant_heat_flux, circuit_result.burnout_heat_flux, circuit_result.burnout_margin, circuit_result.velocity, circuit_result.reynolds_number, circuit_result.coolant_heat_transfer_coeff] = deal(nan(station_count,1));
     [circuit_result.passage_pressure_kPa, circuit_result.vapor_pressure_kPa, circuit_result.cavitation_number, circuit_result.subcooling, circuit_result.onset_of_void_subcooling, circuit_result.heat_flux_without_film, circuit_result.station_mass_flow] = deal(nan(station_count,1));
+    circuit_result.coolant_side = transientFields(station_count);
     circuit_result.film_boiling = false(station_count,1); circuit_result.boiling = false(station_count,1); circuit_result.onset_of_void = false(station_count,1); circuit_result.film = bleed_flows > 0;
     [entrance_loss, contraction] = edgeLoss(jacket_inputs);
     bulk_temp = jacket_inputs.inlet_temp_K; pressure = jacket_inputs.inlet_pressure_MPa*1e3; mass_flow = circuit.mass_flow;
@@ -129,6 +130,14 @@ for circuit_index = 1:numel(circuits)
                 effective_heat_transfer_coeff = coolant_heat_transfer_coeff*fin(circuit_jacket, coolant_heat_transfer_coeff, wall_props, bulk_temp, circuit.diameter(station), wall_thickness);
             end
         end
+        % for rdeCooledWall: coolant side per unit of hot area, gas side against wall temperature
+        circuit_result.coolant_side.conductance(station) = effective_heat_transfer_coeff/wetted_area_ratio;
+        if isfinite(boiling_temp)
+            circuit_result.coolant_side.nucleate_factor(station) = 1e6/(water.nucleate_wall_temp(1e6) - boiling_temp)^2/wetted_area_ratio;
+            circuit_result.coolant_side.burnout_flux(station) = water.burnout_heat_flux/wetted_area_ratio;
+            circuit_result.coolant_side.film_conductance(station) = water.film_coefficient*fin(circuit_jacket, water.film_coefficient, wall_props, boiling_temp, circuit.diameter(station), wall_thickness)/wetted_area_ratio;
+        end
+        circuit_result.coolant_side.gas_flux(station, :) = arrayfun(gas_heat_flux_of, circuit_result.coolant_side.table_temps);
         % burnout (Hall & Mudawar 2000, local subcooled form); the margin uses the heat flux with a wetted wall
         burnout_heat_flux = water.burnout_heat_flux; burnout_margin = burnout_heat_flux/coolant_heat_flux;
         if burnout_margin < 1 && coolant_side_wall_temp > boiling_temp      % vapor film: solve the wall again with film boiling
@@ -190,6 +199,11 @@ end
 diffusivity = wall_props.conductivity(400)/(wall_props.density*wall_props.heat_capacity(400));
 jacket_result.settling_time = 2*max([jacket_result.circuit_results.wall_thickness])^2/diffusivity;
 jacket_result.material = wall_props.name;
+end
+
+function fields = transientFields(station_count)
+fields = struct('table_temps', 125:25:1400, 'conductance', nan(station_count, 1), 'nucleate_factor', zeros(station_count, 1), ...
+    'burnout_flux', inf(station_count, 1), 'film_conductance', nan(station_count, 1)); fields.gas_flux = nan(station_count, numel(fields.table_temps));
 end
 
 function nusselt = nuWater(reynolds, prandtl, friction_factor, hydraulic_diameter, run_length)

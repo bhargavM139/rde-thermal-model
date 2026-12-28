@@ -52,7 +52,7 @@ march_circuit = @(circuit, mass_flow) marchCircuit(inputs, circuit, mass_flow, f
 if isscalar(circuits)
     % outer wall only (inputs.regen_walls = 'outer'): all the coolant goes through it
     regen.inner_flow_fraction = 0;
-    regen.circuit_results = march_circuit(circuits(1), coolant_flow);
+    regen.circuit_results = marchCircuit(inputs, circuits(1), coolant_flow, fluid_file, fluid, inlet_temp, inlet_pressure, true);
     regen.mass_flow = coolant_flow; regen.fluid = fluid; regen.failed = regen.circuit_results.failed;
     if regen.failed
         warning('rdeRegen:fail', ['Coolant overheated or lost all pressure in the outer circuit: the ' ...
@@ -91,8 +91,8 @@ else
     inner_fraction = inputs.inner_flow_fraction;
 end
 regen.inner_flow_fraction = inner_fraction;
-regen.circuit_results(1) = march_circuit(circuits(1), (1 - inner_fraction)*coolant_flow);
-regen.circuit_results(2) = march_circuit(circuits(2), inner_fraction*coolant_flow);
+regen.circuit_results(1) = marchCircuit(inputs, circuits(1), (1 - inner_fraction)*coolant_flow, fluid_file, fluid, inlet_temp, inlet_pressure, true);
+regen.circuit_results(2) = marchCircuit(inputs, circuits(2), inner_fraction*coolant_flow, fluid_file, fluid, inlet_temp, inlet_pressure, true);
 regen.mass_flow = coolant_flow; regen.fluid = fluid;
 regen.failed = regen.circuit_results(1).failed || regen.circuit_results(2).failed;
 if regen.failed
@@ -132,7 +132,8 @@ regen = applyRegenChecks(regen, inputs, engine);
     end
 end
 
-function circuit_result = marchCircuit(inputs, circuit, mass_flow, fluid_file, fluid, inlet_temp, inlet_pressure)
+function circuit_result = marchCircuit(inputs, circuit, mass_flow, fluid_file, fluid, inlet_temp, inlet_pressure, tabulate)
+if nargin < 8, tabulate = false; end               % true: also store what rdeCooledWall needs (slower)
 wall_props = wallMaterial(circuit.material);
 station_count = numel(circuit.diameter);
 wall_thickness = inputs.wall_thickness_mm/1e3;
@@ -149,6 +150,8 @@ circuit_result.failed = false; circuit_result.overheat = false(station_count, 1)
 circuit_result.heat_rate = 0; circuit_result.feed_tube_pressure_drop_kPa = 0; circuit_result.return_pressure_drop_kPa = 0; circuit_result.feed_tube_velocity = NaN; circuit_result.feed_tube_reach = NaN;
 circuit_result.outlet_pressure_kPa = NaN; circuit_result.outlet_mass_flow = mass_flow - sum(bleed_flows); circuit_result.hairpin = is_hairpin; circuit_result.film_info = film;
 [circuit_result.burnout_margin, circuit_result.boiling_temp, circuit_result.onset_of_void_margin, circuit_result.mass_flux] = deal(nan(station_count, 1)); [circuit_result.boiling, circuit_result.film_boiling, circuit_result.burnout_in_range] = deal(false(station_count, 1));
+circuit_result.coolant_side = struct('table_temps', 125:25:1400, 'conductance', nan(station_count, 1), 'nucleate_factor', zeros(station_count, 1), ...
+    'burnout_flux', inf(station_count, 1), 'film_conductance', nan(station_count, 1), 'gas_flux', nan(station_count, 52));       % for rdeCooledWall
 circuit_result.mach_number = nan(station_count, 1); circuit_result.choked = false; circuit_result.feed_tube_mach = NaN;
 bulk_temp = inlet_temp; pressure = inlet_pressure;
 run_length = cumsum(circuit.surface_length(:)) - circuit.surface_length(:)/2;           % distance from the channel inlet (thermal entry)
@@ -245,6 +248,14 @@ for station = 1:station_count
         end
     end
     station_heat_flux = gasQ(gas_side_wall_temp); coolant_side_wall_temp = wallCold(gas_side_wall_temp);
+    % for rdeCooledWall: coolant side per unit of hot area, gas side against wall temperature
+    circuit_result.coolant_side.conductance(station) = fin_heat_transfer_coeff(coolant_heat_transfer_coeff_of(coolant_side_wall_temp));
+    if strcmp(fluid, 'H2O') && isfinite(water.boiling_temp)
+        circuit_result.coolant_side.nucleate_factor(station) = 1e6/(water.nucleate_wall_temp(1e6) - water.boiling_temp)^2/floor_share;
+        circuit_result.coolant_side.burnout_flux(station) = water.burnout_heat_flux/floor_share;
+        circuit_result.coolant_side.film_conductance(station) = fin_heat_transfer_coeff(water.film_coefficient);
+    end
+    if tabulate, circuit_result.coolant_side.gas_flux(station, :) = arrayfun(@gasQ, circuit_result.coolant_side.table_temps); end
     circuit_result.heat_flux_without_film(station) = heat_transfer_coeff_lookup(gas_side_wall_temp)*(adiabatic_temp_lookup(gas_side_wall_temp) - gas_side_wall_temp); circuit_result.station_mass_flow(station) = mass_flow;
     station_heat = station_heat_flux*station_area;
     bulk_enthalpy = bulk_enthalpy + station_heat/mass_flow; circuit_result.heat_rate = circuit_result.heat_rate + station_heat;
