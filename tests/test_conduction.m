@@ -11,13 +11,14 @@ end
 
 function testMatchesExactAnswers(test)
 checks = rdeExactChecks();
-verifyNumElements(test, checks, 3);
+verifyNumElements(test, checks, 4);
 verifyLessThan(test, [checks.max_error_percent], 0.5);
 end
 
 function testErrorShrinksWithTheGrid(test)
 % second order in space: halving the cells should cut the error about 4x
 coarse = rdeExactChecks(2.5e-4, 10); fine = rdeExactChecks(2.5e-4, 20);
+coarse = coarse(1:3); fine = fine(1:3);              % the cooled liner has its own grid input
 verifyGreaterThan(test, [coarse.max_error_K]./[fine.max_error_K], 2);
 end
 

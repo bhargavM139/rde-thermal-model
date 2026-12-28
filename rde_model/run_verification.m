@@ -1,6 +1,6 @@
 %% run_verification  Are the wall-temperature equations solved correctly?  (takes about 1-2 minutes)
 %
-%   1  the conduction solver against problems with exact answers (rdeExactChecks)
+%   1  the conduction solvers against problems with exact answers (rdeExactChecks)
 %   2  energy balance of the engine walls: gas heat in = heat stored + heat lost outside
 %   3  time-step, radial-grid and axial-grid convergence of the engine wall temperatures
 %

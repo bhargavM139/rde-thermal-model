@@ -1,15 +1,17 @@
 function checks = rdeExactChecks(time_step_s, radial_cells)
-% RDEEXACTCHECKS  2-D conduction solver against three problems with exact answers.
+% RDEEXACTCHECKS  2-D conduction solver against four problems with exact answers.
 %
 %   C = rdeExactChecks                  the model's default time step and grid
 %   C = rdeExactChecks(dt, cells)
 %
-% Constant copper-like properties, a constant heat transfer coefficient and engine-sized
-% parts, solved by the same rdeHeatSink2D the engine runs use:
+% Constant copper-like properties, constant heat transfer coefficients and engine-sized
+% parts, solved by the same rdeHeatSink2D (1-3) and rdeCooledWall (4) the engine runs use:
 %   1  solid cylinder heated on its outside (like the center body): Bessel series
 %   2  hollow cylinder heated on its bore (like the outer wall): Bessel series
 %   3  steady heat flow along and through a cylinder whose gas temperature varies as a
 %      cosine along x: checks the axial conduction
+%   4  cooled liner warming up (rdeCooledWall): gas on one face, coolant on the other,
+%      Fourier series
 % C(k): name, radius [m], position [m], model and exact temperatures [K], max_error_K and
 % max_error_percent (of the largest temperature rise in the exact answer).
 
@@ -19,7 +21,7 @@ if nargin < 2, radial_cells = defaults.number_of_radial_cells; end
 conductivity = 380; density = 8940; heat_capacity = 400; diffusivity = conductivity/(density*heat_capacity);
 heat_transfer_coeff = 5000; gas_temp = 3000; start_temp = 293; burn_time = 1;
 inner_radius = 0.035; bore_radius = 0.040; outside_radius = 0.055;
-material = struct('name', 'constant', 'density', density, 'temp_limit', 1e4, ...
+material = struct('name', 'constant', 'density', density, 'temp_limit', 1e4, 'temp_range', [1 1e4], ...
     'conductivity', @(temps) conductivity*ones(size(temps)), 'heat_capacity', @(temps) heat_capacity*ones(size(temps)));
 inputs = defaults;
 inputs.first_radial_cell_um = defaults.first_radial_cell_um*defaults.number_of_radial_cells/radial_cells;
@@ -61,6 +63,29 @@ radial_part = heat_transfer_coeff*besseli(0, wave_number*radius)/ ...
     (heat_transfer_coeff*besseli(0, wave_number*inner_radius) + conductivity*wave_number*besseli(1, wave_number*inner_radius));
 exact = mean_temp + amplitude*radial_part*cos(wave_number*body.axial_position');
 checks(3) = compare('cylinder with axial heat flow, steady', radius, body.axial_position, [piece.burn_end_temp_profiles{:}], exact, mean_temp);
+
+%% 4 flat liner, convection on both faces, both face temperatures at every step after 2 ms
+thickness = 1.5e-3; coolant_coeff = 40000; coolant_temp = 300;
+inputs = defaults; inputs.time_step_s = time_step_s; inputs.burn_time_s = 0.3; inputs.simulation_time_s = 0.3; inputs.coolant_loss_time_s = 0.2;
+circuit = struct('axial_position', [0; 1], 'diameter', [0.08; 0.08], 'surface_length', [0.01; 0.01], 'trial_wall_temps', [200 5000], ...
+    'avg_heat_transfer_coeff', heat_transfer_coeff*ones(2), 'adiabatic_wall_temp', gas_temp*ones(2));
+table_temps = 125:25:1400;
+coolant_side = struct('table_temps', table_temps, 'conductance', coolant_coeff*[1; 1], 'nucleate_factor', [0; 0], 'burnout_flux', [Inf; Inf], ...
+    'film_conductance', [NaN; NaN], 'gas_flux', repmat(heat_transfer_coeff*(gas_temp - table_temps), 2, 1));
+steady_flux = (gas_temp - coolant_temp)/(1/heat_transfer_coeff + thickness/conductivity + 1/coolant_coeff);
+steady = struct('name', 'test liner', 'gas_side_wall_temp', (gas_temp - steady_flux/heat_transfer_coeff)*[1; 1], 'temperature', coolant_temp + [0; 1; 2], ...
+    'bulk_enthalpy', [0; 1; 2], 'station_mass_flow', 1e12*[1; 1], 'boiling_temp', [Inf; Inf], 'coolant_side', coolant_side);      % so much coolant that it never warms
+liner = rdeCooledWall(inputs, circuit, steady, thickness, material, 1e4);
+eigenfunction = @(beta, x) cos(beta.*x) + heat_transfer_coeff./(conductivity*beta).*sin(beta.*x);
+end_slope = @(beta) -beta.*sin(beta*thickness) + heat_transfer_coeff/conductivity*cos(beta*thickness);
+betas = findRoots(@(beta) conductivity*end_slope(beta) + coolant_coeff*eigenfunction(beta, thickness), 1, 6e4);
+steady_profile = @(x) gas_temp - steady_flux*(1/heat_transfer_coeff + x/conductivity);
+kept = liner.time >= 2e-3; times = liner.time(kept); exact = steady_profile([0; thickness])*ones(1, numel(times));
+for beta = betas
+    weight = integral(@(x) (coolant_temp - steady_profile(x)).*eigenfunction(beta, x), 0, thickness)/integral(@(x) eigenfunction(beta, x).^2, 0, thickness);
+    exact = exact + weight*eigenfunction(beta, [0; thickness])*exp(-diffusivity*beta^2*times);
+end
+checks(4) = compare('cooled liner, transient', [0; thickness], times, [liner.gas_side_wall_temp(1, kept); liner.coolant_side_wall_temp(1, kept)], exact, coolant_temp);
 end
 
 function body = cylinder(side, heated_radius, far_radius, station_count, body_length, heat_transfer_coeff, gas_temp, material)
