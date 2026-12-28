@@ -67,6 +67,30 @@ For UAH, the model is 24% above the published pressures, or 11% below them if th
 
 Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 20240015056 (UAH, values read from the figures); J. Smallwood, PhD dissertation, Purdue University, 2024, Tables 4.1, 5.1 and 5.2.
 
+## Are the equations solved correctly?
+
+`run_verification` checks the arithmetic of the wall-temperature solver. This is separate from whether the predicted heat flux is right, which is the hot-fire comparison above.
+
+| Check (example engine, 1 s burn) | Result |
+|---|---|
+| Three problems with exact answers | within 0.3% of the temperature rise |
+| Energy balance: heat in = heat stored + heat lost | closes to 0.015% |
+| Halving the time step | chamber walls change by 0.1 K |
+| Doubling the radial cells | chamber walls change by 0.4 K |
+| Doubling the axial stations | chamber walls change by 0.3 K |
+
+**Not converged: the last point of the spike tip.** Its temperature is 1282, 1445 and 1527 K with 20, 40 and 80 stations, because the tip narrows almost to a point. It is also above the melting point of copper, which the model does not simulate. Read it as "the tip overheats", not as a temperature. Halfway along, the spike changes by about 1 K.
+
+![Verification: exact solution and convergence](docs/14_verification.png)
+
+## Wall temperatures
+
+![Temperature maps of both walls during and after the burn](docs/12_temperature_maps.png)
+
+![Inner and outer wall compared](docs/13_inner_vs_outer.png)
+
+With the same gas-side heat transfer coefficient and the same copper, the inner wall ends the burn about 120 K hotter than the outer wall. Heat entering the outer wall spreads into a growing ring of metal, while heat entering the center body is squeezed into a shrinking one. The equal coefficient is an assumption: in a real RDE the two walls may be heated differently.
+
 ## What it models
 
 **Engine sizing and the wave cycle** (`rdeSizing`, `rdeEngineState`, `rdeDetonation`)
@@ -142,6 +166,7 @@ Every input, with its units and notes, is in `rdeInputs.m`.
 Other scripts:
 - `run_calibration`: fits the heat-transfer multiplier to thermocouple data. Until you supply your own, it checks itself on synthetic data.
 - `run_uncertainty`: runs the sensitivity study.
+- `run_verification`: exact answers, energy balance and convergence (about 1-2 minutes).
 - `run_validation`: compares the model with the published hot-fire data (about 2 minutes).
 
 To run the automated checks from the repository folder: `runtests('tests')`.
@@ -159,6 +184,8 @@ python gen_tables.py
 
 ## Limitations
 
+- **Spike tip:** the temperature of the very last point depends on the grid (see above).
+- **Inner and outer walls:** both get the same gas-side heat transfer coefficient.
 - **Wave cycle:** the pressure decay behind each wave and the injector recovery are reduced-order models. Tune `pressure_decay_time_fraction` to measured chamber pressure.
 - **Heat-transfer level:** errors of up to about 50% against hot-fire data are possible (see above). Calibrate `gas_heat_transfer_coeff_multiplier` against thermocouple data before trusting absolute temperatures.
 - **Regen and water cooling:** these modes are steady state. Only the heat-sink mode is transient.
