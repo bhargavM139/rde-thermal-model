@@ -99,7 +99,8 @@ else
         heatsink = rdeHeatSink(inputs, bodies);
     else
         bodies = buildBodies2D(inputs, engine, chamber_positions, chamber_avg_heat_transfer_coeff, chamber_adiabatic_temps, nozzle, trial_wall_temps);
-        heatsink = rdeHeatSink2D(inputs, bodies);
+        [heatsink, results.energy_balance] = rdeHeatSink2D(inputs, bodies);
+        results.heatsink_bodies = bodies;          % so run_verification can repeat the conduction alone
     end
     results.heatsink = heatsink;
     burn_end_index = heatsink(1).burn_end_index;

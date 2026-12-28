@@ -1,9 +1,9 @@
-function heatsink = rdeHeatSink2D(inputs, bodies)
+function [heatsink, energy] = rdeHeatSink2D(inputs, bodies)
 % RDEHEATSINK2D  Transient 2-D axisymmetric (r, x) conduction in the heat-sink
 % hardware, with k(T) and cp(T). Heat spreads both through the wall and along
 % it, and the spike is one piece with the center body.
 %
-%   H = rdeHeatSink2D(in, bodies)
+%   [H, E] = rdeHeatSink2D(in, bodies)
 %
 % bodies(k): one continuous solid, described column by column along x
 %   name, material, side ('outer': heated at its inner radius, e.g. the outer
@@ -23,22 +23,28 @@ function heatsink = rdeHeatSink2D(inputs, bodies)
 %
 % Output: one H entry per segment, with the same fields as rdeHeatSink
 % (Ts, Tback, q, Ttc, time_to_limit, *_test, temp_profiles, rc, r_a, r_b, ...).
+%
+% E: energy balance of each body over the actual test, all in J versus time:
+%   gas_heat_in, outside_loss (natural convection), joint_loss (injector plate),
+%   stored (from the wall temperatures and cp(T), independent of the fluxes) and
+%   residual = gas_heat_in - outside_loss - joint_loss - stored (0 if perfect)
 
 time = 0:inputs.time_step_s:inputs.simulation_time_s; time_count = numel(time);
 burn_end_index = find(time >= inputs.burn_time_s - inputs.time_step_s/2, 1);
 depth_count = numel(inputs.thermocouple_depths_mm);
 snapshot_indices = unique([round(linspace(1, time_count, 60)), burn_end_index]);
 radial_cells = inputs.number_of_radial_cells;
-heatsink = [];
+heatsink = []; energy = [];
 for body_index = 1:numel(bodies)
     body = bodies(body_index);
-    wall_props = wallMaterial(body.material);
+    if isfield(body, 'wall_props') && ~isempty(body.wall_props), wall_props = body.wall_props;   % e.g. constant properties for run_verification
+    else, wall_props = wallMaterial(body.material); end
     temp_limit = allowT(inputs, wall_props);
     column_count = numel(body.axial_position);
     % ---------------- mapped grid
     cell_face_radii = zeros(radial_cells + 1, column_count);
     for column = 1:column_count
-        cell_face_radii(:, column) = faces(body.heated_radius(column), body.far_radius(column), radial_cells);       % ascending radius
+        cell_face_radii(:, column) = faces(body.heated_radius(column), body.far_radius(column), radial_cells, inputs.first_radial_cell_um*1e-6);       % ascending radius
     end
     cell_center_radii = 0.5*(cell_face_radii(1:end-1, :) + cell_face_radii(2:end, :));
     ring_area = pi*abs(cell_face_radii(2:end, :).^2 - cell_face_radii(1:end-1, :).^2);    % nr x nx
@@ -82,6 +88,10 @@ for body_index = 1:numel(bodies)
     [surface_temps, back_temps, heat_fluxes, surface_temps_test, back_temps_test, heat_fluxes_test] = deal(zeros(column_count, time_count));
     [thermocouple_temps, thermocouple_temps_test] = deal(zeros(column_count, time_count, depth_count));
     time_to_limit = inf(column_count, 1);
+    % specific enthalpy int cp dT for the stored-heat check (fine table, flat cp beyond its ends as in wallMaterial)
+    enthalpy_temps = 1:0.25:6000; enthalpy_table = cumtrapz(enthalpy_temps, wall_props.heat_capacity(enthalpy_temps));
+    stored_heat = @(temps) sum(wall_props.density*cell_volume(:).*interp1(enthalpy_temps, enthalpy_table, temps));
+    initial_stored_heat = stored_heat(burn_temps); step_heat = zeros(3, time_count); stored = zeros(1, time_count);   % rows: gas in, outside loss, joint loss
     profile_snapshots = zeros(radial_cells, column_count, numel(snapshot_indices)); snapshot = 0;
     cell_depths = abs(cell_center_radii - body.heated_radius(:)');
     % thermocouple interpolation weights (fixed): T_tc = T(lo)*(1-w) + T(lo+1)*w
@@ -99,8 +109,9 @@ for body_index = 1:numel(bodies)
     for time_index = 1:time_count
         if time_index > 1
             time_step = time(time_index) - time(time_index-1);
-            burn_temps = advance(burn_temps, time_step, true);
-            if time_index > burn_end_index, test_temps = advance(test_temps, time_step, false); else, test_temps = burn_temps; end
+            [burn_temps, heat] = advance(burn_temps, time_step, true);
+            if time_index > burn_end_index, [test_temps, heat] = advance(test_temps, time_step, false); else, test_temps = burn_temps; end
+            step_heat(:, time_index) = heat; stored(time_index) = stored_heat(test_temps) - initial_stored_heat;
         end
         burn_temp_grid = reshape(burn_temps, radial_cells, column_count); test_temp_grid = reshape(test_temps, radial_cells, column_count);
         surface_temps(:, time_index) = burn_temp_grid(hot_row, :)'; back_temps(:, time_index) = burn_temp_grid(far_row, :)';
@@ -116,6 +127,11 @@ for body_index = 1:numel(bodies)
         end
         if any(snapshot_indices == time_index), snapshot = snapshot + 1; profile_snapshots(:, :, snapshot) = test_temp_grid; end
     end
+    body_energy.name = strjoin(body.segment_names, ' + '); body_energy.time = time; total_heat = cumsum(step_heat, 2);
+    body_energy.gas_heat_in = total_heat(1, :); body_energy.outside_loss = total_heat(2, :); body_energy.joint_loss = total_heat(3, :);
+    body_energy.stored = stored; body_energy.residual = total_heat(1, :) - total_heat(2, :) - total_heat(3, :) - stored;
+    body_energy.residual_fraction = max(abs(body_energy.residual))/max(abs(total_heat(1, end)), eps);
+    energy = [energy, body_energy]; %#ok<AGROW>
     % ---------------- split into output pieces
     for segment = 1:numel(body.segment_names)
         piece_columns = find(body.segment == segment);
@@ -137,8 +153,8 @@ for body_index = 1:numel(bodies)
     end
 end
 
-    function new_temps = step2d(old_temps, time_step, flame_on)
-        new_temps = old_temps;
+    function [new_temps, heat] = step2d(old_temps, time_step, flame_on)
+        new_temps = old_temps; [gas_heating, base_heating, joint_heating] = deal(0);
         for picard_pass = 1:2
             conductivity = wall_props.conductivity(new_temps);
             radial_conductivity = hm(conductivity(radial_inner), conductivity(radial_outer)); axial_conductivity = hm(conductivity(axial_left), conductivity(axial_right));
@@ -166,6 +182,14 @@ end
             system_matrix = sparse(all_rows, all_cols, [-conductances; diagonal], cell_count, cell_count);
             new_temps = system_matrix\right_side;
         end
+        heat = zeros(3, 1);                                            % [J] crossing each boundary in this step, with the fluxes just solved
+        if flame_on
+            heat(1) = sum(gas_heating.*(adiabatic_temp_at(surface_temps_now) - new_temps(hot_cells)));
+            if has_base, heat(1) = heat(1) + sum(base_heating.*(base_adiabatic_temp(end_temps) - new_temps(end_cells))); end
+        end
+        if body.far_side_convection, heat(2) = sum(inputs.outside_heat_transfer_coeff_Wm2K*far_area.*(new_temps(far_cells) - 293)); end
+        if inputs.joint_heat_transfer_coeff_Wm2K > 0, heat(3) = sum(joint_heating.*(new_temps(joint_cells) - inputs.initial_temp_K)); end
+        heat = heat*time_step;
     end
 end
 
@@ -178,10 +202,10 @@ function mean_conductivity = hm(k1, k2)
 mean_conductivity = 2*k1.*k2./(k1 + k2);
 end
 
-function face_radii = faces(hot_radius, far_radius, cell_count)
+function face_radii = faces(hot_radius, far_radius, cell_count, first_cell)
 % n cells between rfar and rhot, clustered toward rhot; returned ascending
 thickness = abs(hot_radius - far_radius);
-first_cell = min(20e-6, thickness/(2*cell_count));
+first_cell = min(first_cell, thickness/(2*cell_count));
 residual = @(growth) first_cell*(growth^cell_count - 1)/(growth - 1) - thickness;
 if abs(residual(1 + 1e-9)) < 1e-12, growth = 1; else, growth = fzero(residual, [1 + 1e-9, 2]); end
 widths = first_cell*growth.^(0:cell_count-1); widths = widths*thickness/sum(widths);

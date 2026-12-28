@@ -245,6 +245,7 @@ inputs.number_of_chamber_stations = 40;
 inputs.number_of_nozzle_stations = 40;
 inputs.number_of_cycle_points = 800;         % points across one wave period
 inputs.number_of_radial_cells = 40;          % radial cells in the heat-sink walls
+inputs.first_radial_cell_um = 20;           % thickness of the cell at the heated surface [um] (2D conduction)
 inputs.time_step_s = 2e-3;        % heat-sink time step [s]
 inputs.make_plots = true;
 inputs.save_results = true;       % writes results\RDE_results.mat
