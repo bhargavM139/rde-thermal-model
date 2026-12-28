@@ -73,13 +73,13 @@ Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 2024001505
 
 | Check (example engine, 1 s burn) | Result |
 |---|---|
-| Three problems with exact answers | within 0.3% of the temperature rise |
+| Four problems with exact answers | within 0.3% of the temperature rise |
 | Energy balance: heat in = heat stored + heat lost | closes to 0.015% |
 | Halving the time step | chamber walls change by 0.1 K |
 | Doubling the radial cells | chamber walls change by 0.4 K |
 | Doubling the axial stations | chamber walls change by 0.3 K |
 
-**Not converged: the last point of the spike tip.** Its temperature is 1282, 1445 and 1527 K with 20, 40 and 80 stations, because the tip narrows almost to a point. It is also above the melting point of copper, which the model does not simulate. Read it as "the tip overheats", not as a temperature. Halfway along, the spike changes by about 1 K.
+**Not converged: the last point of the spike tip.** Its temperature is 1282, 1445 and 1527 K with 20, 40 and 80 stations, because the tip narrows almost to a point. It is also above the melting point of copper, which the model does not simulate. Read it as "the tip overheats", not as a temperature. Halfway along, the spike changes by about 1 K. Truncating the spike (`spike_truncation_fraction`) removes the needle-thin tip and most of the problem.
 
 ![Verification: exact solution and convergence](docs/14_verification.png)
 
@@ -90,6 +90,18 @@ Sources: M. Maybee, thesis, NTRS 20250002850, and Maybee et al., NTRS 2024001505
 ![Inner and outer wall compared](docs/13_inner_vs_outer.png)
 
 With the same gas-side heat transfer coefficient and the same copper, the inner wall ends the burn about 120 K hotter than the outer wall. Heat entering the outer wall spreads into a growing ring of metal, while heat entering the center body is squeezed into a shrinking one. The equal coefficient is an assumption: in a real RDE the two walls may be heated differently.
+
+## Cooled walls over time
+
+With water or fuel cooling, each run also follows the liner from ignition to shutdown (`rdeCooledWall`), then repeats it with the coolant cut off mid-burn.
+
+![Cooled liners: warm-up, heat flow and loss of coolant](docs/15_cooling_over_time.png)
+
+For the example water-cooled engine, the outer liner settles in about 0.11 s at 637 K. If the water stops with the flame still on, it reaches its 1000 K limit in about 63 ms. That is the time an automatic shutdown would have.
+
+- **Checked against:** the separate steady solver (within 0.1 K once settled), an exact solution (within 0.3%), and an energy balance. Halving the time step moves the 63 ms by 0.05 ms.
+- **Kept at steady values:** the coolant's heat transfer coefficient, pressure, boiling point and burnout limit.
+- **Left out:** heat stored in the channel ribs and outer shell. In the loss case the passage empties at once. Both make the real wall slower to overheat than predicted.
 
 ## What it models
 
@@ -188,7 +200,7 @@ python gen_tables.py
 - **Inner and outer walls:** both get the same gas-side heat transfer coefficient.
 - **Wave cycle:** the pressure decay behind each wave and the injector recovery are reduced-order models. Tune `pressure_decay_time_fraction` to measured chamber pressure.
 - **Heat-transfer level:** errors of up to about 50% against hot-fire data are possible (see above). Calibrate `gas_heat_transfer_coeff_multiplier` against thermocouple data before trusting absolute temperatures.
-- **Regen and water cooling:** these modes are steady state. Only the heat-sink mode is transient.
+- **Regen and water cooling:** coolant pressure and heat transfer coefficients come from the steady solution, also during warm-up.
 - **Cooling presets:** `example-water-film` and `example-regen` are sized to pass their coolant checks at the predicted heat flux. With 1.5 times that heat flux, the water design keeps its burnout margin above 1.5 but its liner slightly passes yield, and the methane design cokes. `example-regen` sends 5.4 times the fuel flow through the channels and dumps the excess, because the fuel flow alone cannot absorb the heat. It cools the outer wall only. `example-regen-film` and `RL10-class` still fail.
 - **Injector face:** it is uncooled and passes 1000 K after roughly 0.3-0.5 s, even with cooled walls.
 - **Burnout margin:** the critical heat flux formula scatters by about 28% and was fitted to uniformly heated tubes, not channels heated from one side.
