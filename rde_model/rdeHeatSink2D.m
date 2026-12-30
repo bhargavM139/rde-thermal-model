@@ -14,6 +14,8 @@ function [heatsink, energy] = rdeHeatSink2D(inputs, bodies)
 %   seg (nx) segment number, segname {nseg} (names of the output pieces),
 %   trial_wall_temps, hbar (nx x nTw), Taw (nx x nTw), far_side_convection (true: natural
 %   convection on the far side)
+%   heating_history (optional): [time_s, factor] rows that scale the gas heating over time, e.g. an ignition
+%   ramp or a measured heat-flux history (run_wall_validation); factor 0 outside the listed times
 %
 % Mapped grid: every column has inputs.number_of_radial_cells cells between far_radius and heated_radius,
 % clustered toward the heated surface. Radial and axial conduction are both
@@ -82,7 +84,9 @@ for body_index = 1:numel(bodies)
     off_rows = [radial_inner(:); radial_outer(:); axial_left(:); axial_right(:)];
     off_cols = [radial_outer(:); radial_inner(:); axial_right(:); axial_left(:)];
     all_rows = [off_rows; (1:cell_count)']; all_cols = [off_cols; (1:cell_count)'];
-    advance = @(old_temps, time_step, flame_on) step2d(old_temps, time_step, flame_on);
+    advance = @(old_temps, time_step, flame) step2d(old_temps, time_step, flame);
+    heating_factor = ones(1, time_count);
+    if isfield(body, 'heating_history') && ~isempty(body.heating_history), heating_factor = interp1(body.heating_history(:, 1), body.heating_history(:, 2), time, 'linear', 0); end
 
     burn_temps = inputs.initial_temp_K*ones(cell_count, 1); test_temps = burn_temps;
     [surface_temps, back_temps, heat_fluxes, surface_temps_test, back_temps_test, heat_fluxes_test] = deal(zeros(column_count, time_count));
@@ -109,14 +113,14 @@ for body_index = 1:numel(bodies)
     for time_index = 1:time_count
         if time_index > 1
             time_step = time(time_index) - time(time_index-1);
-            [burn_temps, heat] = advance(burn_temps, time_step, true);
-            if time_index > burn_end_index, [test_temps, heat] = advance(test_temps, time_step, false); else, test_temps = burn_temps; end
+            [burn_temps, heat] = advance(burn_temps, time_step, heating_factor(time_index));
+            if time_index > burn_end_index, [test_temps, heat] = advance(test_temps, time_step, 0); else, test_temps = burn_temps; end
             step_heat(:, time_index) = heat; stored(time_index) = stored_heat(test_temps) - initial_stored_heat;
         end
         burn_temp_grid = reshape(burn_temps, radial_cells, column_count); test_temp_grid = reshape(test_temps, radial_cells, column_count);
         surface_temps(:, time_index) = burn_temp_grid(hot_row, :)'; back_temps(:, time_index) = burn_temp_grid(far_row, :)';
         surface_temps_test(:, time_index) = test_temp_grid(hot_row, :)'; back_temps_test(:, time_index) = test_temp_grid(far_row, :)';
-        heat_fluxes(:, time_index) = heat_transfer_coeff_at(surface_temps(:, time_index)).*(adiabatic_temp_at(surface_temps(:, time_index)) - surface_temps(:, time_index));
+        heat_fluxes(:, time_index) = heating_factor(time_index)*heat_transfer_coeff_at(surface_temps(:, time_index)).*(adiabatic_temp_at(surface_temps(:, time_index)) - surface_temps(:, time_index));
         if time_index <= burn_end_index, heat_fluxes_test(:, time_index) = heat_fluxes(:, time_index); end
         thermocouple_temps(:, time_index, :)  = reshape(burn_temps(tc_lower_cell).*(1 - tc_weight) + burn_temps(tc_upper_cell).*tc_weight, column_count, 1, depth_count);
         thermocouple_temps_test(:, time_index, :) = reshape(test_temps(tc_lower_cell).*(1 - tc_weight) + test_temps(tc_upper_cell).*tc_weight, column_count, 1, depth_count);
@@ -153,7 +157,7 @@ for body_index = 1:numel(bodies)
     end
 end
 
-    function [new_temps, heat] = step2d(old_temps, time_step, flame_on)
+    function [new_temps, heat] = step2d(old_temps, time_step, flame)            % flame: share of the full gas heating (0 = off)
         new_temps = old_temps; [gas_heating, base_heating, joint_heating] = deal(0);
         for picard_pass = 1:2
             conductivity = wall_props.conductivity(new_temps);
@@ -163,12 +167,12 @@ end
             conductances = [radial_conductance(:); radial_conductance(:); axial_conductance(:); axial_conductance(:)];
             diagonal = heat_capacity_term + accumarray(off_rows, conductances, [cell_count 1]);
             right_side = heat_capacity_term.*old_temps;
-            if flame_on
+            if flame > 0
                 surface_temps_now = new_temps(hot_cells);
-                gas_heating = heat_transfer_coeff_at(surface_temps_now).*heated_area;
+                gas_heating = flame*heat_transfer_coeff_at(surface_temps_now).*heated_area;
                 diagonal(hot_cells) = diagonal(hot_cells) + gas_heating; right_side(hot_cells) = right_side(hot_cells) + gas_heating.*adiabatic_temp_at(surface_temps_now);
                 if has_base
-                    end_temps = new_temps(end_cells); base_heating = base_heat_transfer_coeff(end_temps).*end_face_area;
+                    end_temps = new_temps(end_cells); base_heating = flame*base_heat_transfer_coeff(end_temps).*end_face_area;
                     diagonal(end_cells) = diagonal(end_cells) + base_heating; right_side(end_cells) = right_side(end_cells) + base_heating.*base_adiabatic_temp(end_temps);
                 end
             end
@@ -183,7 +187,7 @@ end
             new_temps = system_matrix\right_side;
         end
         heat = zeros(3, 1);                                            % [J] crossing each boundary in this step, with the fluxes just solved
-        if flame_on
+        if flame > 0
             heat(1) = sum(gas_heating.*(adiabatic_temp_at(surface_temps_now) - new_temps(hot_cells)));
             if has_base, heat(1) = heat(1) + sum(base_heating.*(base_adiabatic_temp(end_temps) - new_temps(end_cells))); end
         end
