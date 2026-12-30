@@ -64,7 +64,7 @@ if strcmpi(inputs.cooling, 'water')
     % water-cooled jacket on the chosen walls; everything else stays heat-sink
     [circuits, bodies] = buildJacket(inputs, engine, chamber_positions, chamber_avg_heat_transfer_coeff, chamber_adiabatic_temps, nozzle, trial_wall_temps);
     jacket_result = rdeWaterJacket(inputs, circuits);
-    results.jacket = jacket_result;
+    results.jacket = jacket_result; results.cooling_circuits = circuits;       % circuits: so rdeDesignStudy can change the cooling alone
     if ~isempty(bodies), results.uncooled_heatsink = rdeHeatSink2D(inputs, bodies); end
     outer_circuit = jacket_result.circuit_results(1); valid = isfinite(outer_circuit.gas_side_wall_temp);
     [unique_positions, unique_index] = unique(outer_circuit.axial_position(valid)); valid_wall_temps = outer_circuit.gas_side_wall_temp(valid);
