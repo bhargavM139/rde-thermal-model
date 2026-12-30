@@ -10,6 +10,8 @@ The starting point was the transient heat-transfer approach in T. Gurshin's MS t
 
 ## Check against hot-fire data
 
+A third engine, NASA's, came out almost 3 times too high: see [More hot-fire checks](#more-hot-fire-checks).
+
 `run_validation` compares the predicted chamber heat flux with two published water-cooled methane/oxygen RDEs. Nothing is tuned to either one.
 
 ![Predicted vs measured heat flux for both engines](docs/validation_parity.png)
@@ -125,6 +127,49 @@ For the example water-cooled engine, the outer liner settles in about 0.11 s at 
 
 The gas-side heating is the model's prediction, which runs low against hot-fire data, so trust the ranking more than the exact times. Melting is not modeled.
 
+## More hot-fire checks
+
+`run_wall_validation` adds two more published tests.
+
+**Temperatures inside a real wall.** D. Lim's Purdue dissertation (2019) buried thermocouples at four depths in the copper wall of a kerosene/oxygen RDE. Feeding his published heat flux for test 78 into this conduction solver gives:
+
+| Depth | Measured peak [K] | Model peak [K] | Mean absolute error |
+|---|---|---|---|
+| 1.6 mm | 473 | 469 | 2 K |
+| 3.2 mm | 444 | 451 | 5 K |
+| 4.8 mm | 420 | 435 | 12 K |
+| 8.0 mm | 386 | 409 | 20 K |
+
+![Measured and predicted copper temperatures](docs/18_wall_temperatures_measured.png)
+
+This checks the conduction only. His heat flux was fitted to the same thermocouples, and it is an input here. The deeper ones read cooler than one-dimensional conduction allows, which the dissertation also reports and puts down mainly to heat spreading sideways, along with imperfect sensor contact.
+
+**A third methane/oxygen engine.** NASA's water-cooled MARLEN engine: 31 inner-wall heat loads at 170-745 psia. The model has the right growth with chamber pressure (power 0.74, measured 0.70), but the measured level is only 0.35 of the prediction, so the model reads almost 3 times too high. Changing the gap (0.112-0.285 in) or the wave count (1-5) barely moves that.
+
+![NASA heat flux, and three engines compared](docs/19_nasa_heat_flux.png)
+
+So the model is about right for UAH, reads half of the Purdue level and almost 3 times the NASA level. The right-hand plot shows that no curve through mass flux alone fits all three engines. NASA notes that its trends changed with the injector and that this injector performed poorly. The model has no injector mixing in it, which is one possible reason; it has not been tested here.
+
+NASA's gap is not published for this engine: 0.2 in is the smallest gap in its report, and the diameter comes from the reported 5.93 in mean circumference. Its mass flux in the plot is estimated from chamber pressure.
+
+Sources: D. Lim, PhD dissertation, Purdue University, 2019 (CC BY 4.0, curves read from Figs. 4.21-4.22); D. Petty et al., NTRS 20240015494 (Fig. 12 and Table 1); NASA ECI final report, NTRS 20240013951.
+
+## How sure are the temperatures?
+
+`run_monte_carlo` varies 11 uncertain inputs at once (14 for the water-cooled engine), 200 runs per case. The heat-transfer level is tried two ways: known to within 30%, and only as well as the three engines above show (0.35 to 1.85 times the prediction).
+
+| Example engine, end of a 1 s burn | 5% | Median | 95% | Runs over the limit |
+|---|---|---|---|---|
+| Uncooled outer wall, level within 30% | 733 K | 893 K | 1046 K | 76% |
+| Uncooled outer wall, level from hot-fire data | 553 K | 790 K | 1192 K | 47% |
+| Water-cooled liner, level from hot-fire data | 445 K | 582 K | 756 K | 0% |
+
+![Spread of the predicted temperatures](docs/20_uncertainty.png)
+
+- The heat-transfer level decides almost everything (rank correlation 0.99 with the outer-wall temperature). Wave count, wave speed and the rest matter little next to it, so one calibration test would narrow the range far more than better values for the other inputs.
+- The uncooled copper wall is a coin flip against its 800 K limit. The water-cooled GRCop-84 liner stayed under its 1000 K limit in all 200 runs, although the burnout margin fell below 1.5 in 5% of them.
+- The range from three engines is a guess at the real spread, not a statistical one. The spike is left out, because the heat-transfer level scales the chamber walls only.
+
 ## What it models
 
 **Engine sizing and the wave cycle** (`rdeSizing`, `rdeEngineState`, `rdeDetonation`)
@@ -202,6 +247,8 @@ Other scripts:
 - `run_uncertainty`: runs the sensitivity study.
 - `run_design_study`: wall materials and cooling conditions (about 3 minutes).
 - `run_verification`: exact answers, energy balance and convergence (about 1-2 minutes).
+- `run_wall_validation`: buried thermocouples and NASA heat loads (about 1 minute).
+- `run_monte_carlo`: spread of the results with every input uncertain (about an hour, or 20 minutes with one MATLAB per case).
 - `run_validation`: compares the model with the published hot-fire data (about 2 minutes).
 
 To run the automated checks from the repository folder: `runtests('tests')`.
