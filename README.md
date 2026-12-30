@@ -103,6 +103,28 @@ For the example water-cooled engine, the outer liner settles in about 0.11 s at 
 - **Kept at steady values:** the coolant's heat transfer coefficient, pressure, boiling point and burnout limit.
 - **Left out:** heat stored in the channel ribs and outer shell. In the loss case the passage empties at once. Both make the real wall slower to overheat than predicted.
 
+## Which material, and what cooling?
+
+`run_design_study` changes the wall material, then the water flow, inlet pressure and liner thickness one at a time (`rdeDesignStudy`). Each material is judged against its own temperature limit.
+
+![Four wall materials, uncooled and water-cooled](docs/16_materials.png)
+
+| Material | Limit [K] | Uncooled outer wall reaches it in | Water-cooled peak [K] | Thermal stress / yield | Time to limit if the water stops |
+|---|---|---|---|---|---|
+| Copper C110 | 800 | 0.63 s | 621 | 2.24 | 30 ms |
+| GRCop-84 | 1000 | 1.16 s | 637 | 0.75 | 63 ms |
+| Stainless 316 | 1000 | 0.07 s | 1333 | 17.5 | already over |
+| Inconel 718 | 1000 | 0.06 s | 1395 | 1.81 | already over |
+
+- **GRCop-84 is the only one of the four that passes both checks when cooled.** Pure copper runs slightly cooler but yields. Steel and Inconel conduct too poorly to pass heat to the water.
+- **Liner thickness is a trade.** Going from 0.5 to 2 mm raises the peak from 599 to 710 K and pushes the stress past yield (0.37 to 1.53), but triples the time to react to a water failure (34 to 107 ms).
+- **Water flow matters most for burnout.** At 40% of the design flow the margin falls from 2.4 to 1.1. The peak temperature hides this: once the water boils along the wall, it stays near 686 K whatever the flow.
+- **Inlet pressure has little effect** between 3.5 and 10 MPa (under 20 K).
+
+![Water flow, inlet pressure and liner thickness](docs/17_cooling_conditions.png)
+
+The gas-side heating is the model's prediction, which runs low against hot-fire data, so trust the ranking more than the exact times. Melting is not modeled.
+
 ## What it models
 
 **Engine sizing and the wave cycle** (`rdeSizing`, `rdeEngineState`, `rdeDetonation`)
@@ -178,6 +200,7 @@ Every input, with its units and notes, is in `rdeInputs.m`.
 Other scripts:
 - `run_calibration`: fits the heat-transfer multiplier to thermocouple data. Until you supply your own, it checks itself on synthetic data.
 - `run_uncertainty`: runs the sensitivity study.
+- `run_design_study`: wall materials and cooling conditions (about 3 minutes).
 - `run_verification`: exact answers, energy balance and convergence (about 1-2 minutes).
 - `run_validation`: compares the model with the published hot-fire data (about 2 minutes).
 
