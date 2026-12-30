@@ -2,7 +2,7 @@
 %
 %   A  uncooled engine, inputs uncertain, heat-transfer level known to +/-30%
 %   B  same, but the heat-transfer level is only known as well as the hot-fire comparisons show:
-%      measured/predicted heat flux was 0.35 (NASA), 0.88 (UAH) and 1.85 (Purdue), so anywhere between
+%      measured/predicted heat flux was 0.35 (NASA), about 1.0 (UAH) and 1.85 (Purdue), so anywhere between
 %      the lowest and the highest (run_validation and run_wall_validation)
 %   C  water-cooled engine with the range of B
 %

@@ -131,7 +131,7 @@ The gas-side heating is the model's prediction, which runs low against hot-fire 
 
 `run_wall_validation` adds two more published tests.
 
-**Temperatures inside a real wall.** D. Lim's Purdue dissertation (2019) buried thermocouples at four depths in the copper wall of a kerosene/oxygen RDE. Feeding his published heat flux for test 78 into this conduction solver gives:
+**Temperatures inside a real wall.** D. Lim's Purdue dissertation (2019) buried thermocouples at four depths in the copper wall of a kerosene/oxygen RDE. Feeding the published heat flux for test 78 into this conduction solver gives:
 
 | Depth | Measured peak [K] | Model peak [K] | Mean absolute error |
 |---|---|---|---|
@@ -142,7 +142,7 @@ The gas-side heating is the model's prediction, which runs low against hot-fire 
 
 ![Measured and predicted copper temperatures](docs/18_wall_temperatures_measured.png)
 
-This checks the conduction only. His heat flux was fitted to the same thermocouples, and it is an input here. The deeper ones read cooler than one-dimensional conduction allows, which the dissertation also reports and puts down mainly to heat spreading sideways, along with imperfect sensor contact.
+This checks the conduction only. That heat flux was fitted to the same thermocouples, and it is an input here. The deeper ones read cooler than one-dimensional conduction allows, which the dissertation also reports and puts down mainly to heat spreading sideways, along with imperfect sensor contact.
 
 **A third methane/oxygen engine.** NASA's water-cooled MARLEN engine: 31 inner-wall heat loads at 170-745 psia. The model has the right growth with chamber pressure (power 0.74, measured 0.70), but the measured level is only 0.35 of the prediction, so the model reads almost 3 times too high. Changing the gap (0.112-0.285 in) or the wave count (1-5) barely moves that.
 
